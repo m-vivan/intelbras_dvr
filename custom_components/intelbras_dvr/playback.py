@@ -46,7 +46,7 @@ MAX_SESSIONS = 8
 START_TIMEOUT = 25
 MAX_WINDOW = 3600
 _LOAD_FMT = "%Y-%m-%d %H:%M:%S"
-_FILE_RE = re.compile(r"^(index\.m3u8|s(\d{5})\.ts)$")
+_FILE_RE = re.compile(r"^(index\.m3u8|init\.mp4|s(\d{5})\.(?:ts|m4s))$")
 # 1080N recordings are half as wide as they should be, so those go out as 960x540.
 WIDTHS = (640, 960, 1920)
 # HD recordings have four times the pixels: superfast at CRF 28 halves what ultrafast at 26 sends and
@@ -92,6 +92,7 @@ class Playback:
 
     live = False
     idle = IDLE_SECONDS
+    silent = "the DVR sent no video"
 
     def __init__(
         self,
@@ -167,7 +168,7 @@ class Playback:
         # A short stretch only gets its playlist when the conversion ends.
         if await self.hass.async_add_executor_job(os.path.exists, playlist):
             return
-        error = self.error or "the DVR sent no video"
+        error = self.error or self.silent
         await self.async_close()
         raise PlaybackError(error)
 
@@ -186,7 +187,7 @@ class Playback:
         if now - self._checked > 0.3:
             self._checked = now
             names = await self.hass.async_add_executor_job(os.listdir, self.folder)
-            self._made = sum(1 for name in names if name.endswith(".ts"))
+            self._made = sum(1 for name in names if name.endswith((".ts", ".m4s")))
         return self._made - 1 - self.wanted
 
     async def _feed(self) -> None:
@@ -374,10 +375,13 @@ class PlaybackView(HomeAssistantView):
                 content_type="application/vnd.apple.mpegurl",
                 headers={"Cache-Control": "no-cache"},
             )
-        session.wanted = max(session.wanted, int(match.group(2)))
+        if match.group(2):
+            session.wanted = max(session.wanted, int(match.group(2)))
         if not await hass.async_add_executor_job(os.path.exists, path):
             raise web.HTTPNotFound
-        return web.FileResponse(path, headers={"Content-Type": "video/mp2t"})
+        return web.FileResponse(path, headers={
+            "Content-Type": "video/mp2t" if name.endswith(".ts") else "video/mp4",
+        })
 
 
 def _read_text(path: str) -> str:
@@ -401,7 +405,9 @@ def _entry_client(hass: HomeAssistant, entry_id: str | None):
 @websocket_api.websocket_command(
     {
         vol.Required("type"): f"{DOMAIN}/playback/start",
-        vol.Required("channel"): vol.All(int, vol.Range(min=1)),
+        vol.Optional("channel", default=1): vol.All(int, vol.Range(min=1)),
+        # Uma câmera iCSee, no lugar de um canal do DVR.
+        vol.Optional("camera"): str,
         vol.Required("day"): str,
         vol.Required("second"): vol.All(int, vol.Range(min=0, max=86399)),
         vol.Optional("length", default=1800): vol.All(int, vol.Range(min=10, max=MAX_WINDOW)),
@@ -416,7 +422,7 @@ async def websocket_start(hass, connection, msg):
     """Start a recording at one second of one day and say where to play it."""
     await async_close_session(hass, msg.get("replaces"))
     client = _entry_client(hass, msg.get("entry_id"))
-    if client is None:
+    if client is None and "camera" not in msg:
         connection.send_error(msg["id"], "not_loaded", "DVR not loaded")
         return
     try:
@@ -425,6 +431,9 @@ async def websocket_start(hass, connection, msg):
         connection.send_error(msg["id"], "invalid_day", "day must be YYYY-MM-DD")
         return
     start = day + timedelta(seconds=msg["second"])
+    if "camera" in msg:
+        await _start_icsee(hass, connection, msg, start)
+        return
     try:
         session = await async_open_session(
             hass, client, msg["channel"], start, start + timedelta(seconds=msg["length"]),
@@ -434,6 +443,23 @@ async def websocket_start(hass, connection, msg):
         connection.send_error(msg["id"], "playback_failed", str(err))
         return
     connection.send_result(msg["id"], {"url": session.url, "token": session.token})
+
+
+async def _start_icsee(hass, connection, msg, start: datetime) -> None:
+    """O mesmo pedido, para o cartão de uma câmera iCSee."""
+    from .icsee import IcseeError, async_prepare, camera_for  # noqa: PLC0415 - import circular
+
+    now = dt_util.now().replace(tzinfo=None)
+    end = min(start + timedelta(seconds=msg["length"]), now)
+    try:
+        camera = camera_for(hass, connection.user, msg["camera"])
+        session = await _open(hass, await async_prepare(camera, hass, start, end, now.date()))
+    except (IcseeError, PlaybackError) as err:
+        connection.send_error(msg["id"], "playback_failed", str(err))
+        return
+    connection.send_result(msg["id"], {
+        "url": session.url, "token": session.token, "codec": session.codec, "at": session.at,
+    })
 
 
 @websocket_api.websocket_command(

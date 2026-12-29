@@ -22,7 +22,9 @@ from .const import (
     RECORDINGS_TTL_TODAY,
 )
 from .dvr import RecordingsError
+from .icsee import IcseeError, camera_for
 from .playback import async_setup_playback, loaded_entry
+from .spans import merged
 
 CARD_FILE = "intelbras-dvr-card.js"
 PANEL_FILE = "intelbras-dvr-panel.js"
@@ -77,25 +79,36 @@ def _asked_day(msg: dict) -> datetime:
     return datetime.combine(dt_util.now().date(), time.min)
 
 
-def _merged(spans, midnight: datetime, gap: int) -> list[list[int]]:
-    """Seconds since midnight, joined when closer than the gap."""
-    ranges: list[list[int]] = []
-    for start, end in sorted(spans):
-        begin = max(0, int((start - midnight).total_seconds()))
-        finish = min(86400, int((end - midnight).total_seconds()))
-        if finish <= begin:
-            continue
-        if ranges and begin <= ranges[-1][1] + gap:
-            ranges[-1][1] = max(ranges[-1][1], finish)
-        else:
-            ranges.append([begin, finish])
-    return ranges
+async def _send_icsee(hass, connection, msg, *, motion: bool) -> None:
+    """O dia de uma câmera iCSee: tudo o que há no cartão, ou só o gravado por movimento."""
+    today = dt_util.now().date()
+    try:
+        start = _asked_day(msg)
+    except ValueError:
+        connection.send_error(msg["id"], "invalid_day", "day must be YYYY-MM-DD")
+        return
+    try:
+        found = await camera_for(hass, connection.user, msg["camera"]).day(start.date(), today)
+    except IcseeError as err:
+        connection.send_error(msg["id"], "camera_unavailable", str(err))
+        return
+    spans = [(rec.start, rec.end) for rec in found if rec.motion or not motion]
+    if motion:
+        connection.send_result(msg["id"], {"ranges": merged(spans, start, PEOPLE_GAP), "enabled": True})
+        return
+    connection.send_result(msg["id"], {
+        "day": start.date().isoformat(),
+        "today": today.isoformat(),
+        "ranges": merged(spans, start, 2),
+    })
 
 
 @websocket_api.websocket_command(
     {
         vol.Required("type"): f"{DOMAIN}/recordings",
-        vol.Required("channel"): vol.All(int, vol.Range(min=1)),
+        vol.Optional("channel", default=1): vol.All(int, vol.Range(min=1)),
+        # Uma câmera iCSee, no lugar de um canal do DVR.
+        vol.Optional("camera"): str,
         vol.Optional("day"): str,
         vol.Optional("entry_id"): str,
     }
@@ -103,6 +116,9 @@ def _merged(spans, midnight: datetime, gap: int) -> list[list[int]]:
 @websocket_api.async_response
 async def websocket_recordings(hass, connection, msg):
     """Say which stretches of one day a channel has on disk, for the timeline."""
+    if "camera" in msg:
+        await _send_icsee(hass, connection, msg, motion=False)
+        return
     entry, client = loaded_entry(hass, msg.get("entry_id"))
     if entry is None:
         connection.send_error(msg["id"], "not_loaded", "DVR not loaded")
@@ -131,7 +147,7 @@ async def websocket_recordings(hass, connection, msg):
             "channels": entry.options.get(
                 CONF_CHANNELS, entry.data.get(CONF_CHANNELS, DEFAULT_CHANNELS)
             ),
-            "ranges": _merged(((rec.start, rec.end) for rec in found), start, 2),
+            "ranges": merged(((rec.start, rec.end) for rec in found), start, 2),
         },
     )
 
@@ -139,7 +155,9 @@ async def websocket_recordings(hass, connection, msg):
 @websocket_api.websocket_command(
     {
         vol.Required("type"): f"{DOMAIN}/people",
-        vol.Required("channels"): vol.All([vol.All(int, vol.Range(min=1))], vol.Length(min=1, max=64)),
+        vol.Optional("channels", default=[1]): vol.All([vol.All(int, vol.Range(min=1))], vol.Length(min=1, max=64)),
+        # Uma câmera iCSee: aqui os trechos são os que ela gravou por movimento.
+        vol.Optional("camera"): str,
         vol.Optional("day"): str,
         vol.Optional("entry_id"): str,
     }
@@ -147,6 +165,9 @@ async def websocket_recordings(hass, connection, msg):
 @websocket_api.async_response
 async def websocket_people(hass, connection, msg):
     """Say when people passed in front of the channels, as the DVR itself detected it."""
+    if "camera" in msg:
+        await _send_icsee(hass, connection, msg, motion=True)
+        return
     entry, client = loaded_entry(hass, msg.get("entry_id"))
     if entry is None:
         connection.send_error(msg["id"], "not_loaded", "DVR not loaded")
@@ -164,5 +185,5 @@ async def websocket_people(hass, connection, msg):
         connection.send_error(msg["id"], "dvr_unavailable", str(err))
         return
     connection.send_result(
-        msg["id"], {"ranges": _merged(found, start, PEOPLE_GAP), "enabled": enabled}
+        msg["id"], {"ranges": merged(found, start, PEOPLE_GAP), "enabled": enabled}
     )

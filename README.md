@@ -86,6 +86,12 @@ Recordings are converted to H.264 by Home Assistant while you watch, so they
 play in every browser and on the iPhone. That uses the processor of the machine
 running Home Assistant for as long as a recording is playing.
 
+The card also shows iCSee/XMEye cameras added with the `icsee_ptz` integration:
+put one in `camera` and the timeline comes from the camera's own memory card,
+with its motion marked. The address and password are the ones Home Assistant
+already has. That video is not converted, so the browser has to play what the
+camera records, usually H.265.
+
 No other card library is needed. The page and the card speak English,
 Portuguese and Spanish, following Home Assistant.
 

@@ -1,11 +1,15 @@
 import { t, tn } from "./i18n.js";
 
 const PLATFORM = "intelbras_dvr";
+// iCSee cameras keep their recordings on their own card: one quality, handed over as they are.
+const CARD_PLATFORM = "icsee_ptz";
 // How much video one request to the DVR covers, in seconds.
 const WINDOW = 1800;
 const RATES = [1, 2, 4, 8];
 // Four conversions at 4x take the whole N100; at 2x they use about half of it.
 const RATES_ALL = [1, 2];
+// Nothing is converted for an iCSee camera, so the browser itself plays faster.
+const RATES_OWN = [1, 2, 4];
 const SMALL_WIDTH = 640;
 const HD_WIDTH = 1920;
 // A paused recording is dropped by the server after a while; past this it is asked for again.
@@ -82,7 +86,7 @@ const STYLE = `
   /* Fixed 3:2 cells and a plain max-width: Safari left black bands under the pictures. */
   .grid { display:grid; gap:3px; background:var(--screen); box-sizing:border-box; margin:0 auto; width:100%;
     max-width:calc(max(200px, 100vh - var(--chrome, 150px)) * var(--aspect, 1.5) * var(--ratio, 1)) }
-  .cell { position:relative; background:var(--screen); overflow:hidden; min-width:0; aspect-ratio:3/2 }
+  .cell { position:relative; background:var(--screen); overflow:hidden; min-width:0; aspect-ratio:var(--shape, 3/2) }
   .stream { position:relative; container-type:inline-size }
   .cell > .stream, .player.live > .stream { position:absolute; inset:0; display:flex;
     flex-direction:column; justify-content:center }
@@ -125,9 +129,9 @@ const STYLE = `
     .rec .grid { --chrome:345px }
     .rec.single .grid { --chrome:380px }
   }
-  .player { position:relative; background:var(--screen); aspect-ratio:16/9; overflow:hidden; min-width:0 }
+  .player { position:relative; background:var(--screen); aspect-ratio:var(--shape, 16/9); overflow:hidden; min-width:0 }
   .player > .video { position:absolute; inset:0; display:block; width:100%; height:100% }
-  .rec .grid.live > .player { aspect-ratio:3/2 }
+  .rec .grid.live > .player { aspect-ratio:var(--shape, 3/2) }
   /* One picture fills the grid; the others keep playing under it, so going back costs nothing. */
   .grid.solo { grid-template-columns:minmax(0, 1fr) !important; --ratio:1 !important; position:relative }
   .grid.solo > :not([data-picked]) { position:absolute; inset:0; z-index:0 }
@@ -255,6 +259,16 @@ async function cardHelpers() {
   return window.loadCardHelpers();
 }
 
+// Texts that say "DVR" or "person", with a version for cameras that record by themselves.
+const CARD_TEXTS = new Set(["starting", "person_prev", "person_next", "people_waiting",
+  "people_none_before", "people_none_after"]);
+
+function playsHevc() {
+  const type = 'video/mp4; codecs="hvc1.1.6.L153.B0"';
+  return !!document.createElement("video").canPlayType(type) ||
+    !!(window.MediaSource && MediaSource.isTypeSupported(type));
+}
+
 class IntelbrasDvrCard extends HTMLElement {
   static getStubConfig() {
     return { columns: 2 };
@@ -368,10 +382,51 @@ class IntelbrasDvrCard extends HTMLElement {
   }
 
   _t(key, vars) {
-    return t(this._hass, key, vars);
+    return t(this._hass, this._onCard() && CARD_TEXTS.has(key) ? `${key}_card` : key, vars);
+  }
+
+  // Whether this card shows iCSee cameras, which record on their own memory card.
+  _onCard() {
+    const first = this._config && (this._config.camera || (this._config.entities || [])[0]);
+    const known = first && this._hass && (this._hass.entities || {})[first];
+    return !!known && known.platform === CARD_PLATFORM;
+  }
+
+  // Which recordings a request is about: a channel of the DVR, or a camera by its entity.
+  _source(channel) {
+    return this._onCard() ? { camera: this._channelCamera(channel) } : { channel };
+  }
+
+  _rates() {
+    return this._onCard() ? RATES_OWN : this._all ? RATES_ALL : RATES;
+  }
+
+  // The speed the browser plays at; the DVR's recordings already come at the chosen one.
+  _playRate() {
+    return this._onCard() && this._rec.at != null ? this._rec.rate : 1;
+  }
+
+  // The live picture of the camera on screen: a video, or the photo while there is none.
+  _livePicture() {
+    const live = this._showsLive() && this._parts.cell.live;
+    return live && live.card ? findVideo(live.card) || findVideo(live.card, "IMG") : null;
+  }
+
+  // These cameras come in every shape, upright included, so the picture area takes theirs.
+  _fitShape(video) {
+    if (!this._onCard() || !this._parts) return;
+    const shapes = this._shapes || (this._shapes = {});
+    const channel = this._rec.channel;
+    const wide = video && (video.videoWidth || video.naturalWidth);
+    if (wide) shapes[channel] = wide / (video.videoHeight || video.naturalHeight);
+    const shape = shapes[channel];
+    if (!shape) return;
+    this._parts.cell.el.style.setProperty("--shape", shape);
+    this._grid.style.setProperty("--aspect", shape);
   }
 
   _cameras() {
+    if (this._onCard()) return this._ownCameras();
     if (this._config.entities && this._config.entities.length) return this._config.entities;
     const registry = this._hass.entities || {};
     return Object.keys(registry)
@@ -554,6 +609,13 @@ class IntelbrasDvrCard extends HTMLElement {
     if (this._bar) this._bar.replaceWith(bar);
     else card.prepend(bar);
     this._bar = bar;
+    if (this._onCard()) {
+      // Four full-size recordings at once are more than these cameras' Wi-Fi carries.
+      for (const icon of bar.querySelectorAll('ha-icon[icon="mdi:history"]')) icon.parentNode.remove();
+      if (this._cameras().length < 2) {
+        for (const button of bar.querySelectorAll(".mosaicbtn, .camerabtn")) button.remove();
+      }
+    }
     this._syncFullButton();
 
     const body = this._body;
@@ -605,6 +667,7 @@ class IntelbrasDvrCard extends HTMLElement {
   }
 
   _ownCameras() {
+    if (this._onCard()) return this._config.entities.length ? this._config.entities : [this._config.camera];
     const registry = this._hass.entities || {};
     return Object.keys(registry)
       .filter((id) => id.startsWith("camera.") && registry[id].platform === PLATFORM &&
@@ -614,11 +677,13 @@ class IntelbrasDvrCard extends HTMLElement {
 
   _channelCamera(channel) {
     const own = this._ownCameras();
+    if (this._onCard()) return own[channel - 1] || null;
     return own.find((id) => new RegExp(`\\D${channel}$`).test(id)) || own[channel - 1] || null;
   }
 
   _cameraChannel(entityId) {
     const own = this._ownCameras();
+    if (this._onCard()) return own.indexOf(entityId) + 1 || 1;
     const tail = /\D(\d+)$/.exec(entityId);
     if (own.includes(entityId) && tail) return Number(tail[1]);
     return own.indexOf(entityId) + 1 || 1;
@@ -847,7 +912,7 @@ class IntelbrasDvrCard extends HTMLElement {
   _fetchRanges(channel = this._rec.channel) {
     return this._hass.callWS({
       type: "intelbras_dvr/recordings",
-      channel,
+      ...this._source(channel),
       ...(this._rec.day ? { day: this._rec.day } : {}),
     });
   }
@@ -891,7 +956,8 @@ class IntelbrasDvrCard extends HTMLElement {
     try {
       const answer = await this._hass.callWS({
         type: "intelbras_dvr/people",
-        channels: this._all ? this._allChannels() : [rec.channel],
+        ...(this._onCard() ? this._source(rec.channel)
+          : { channels: this._all ? this._allChannels() : [rec.channel] }),
         ...(rec.day ? { day: rec.day } : {}),
         ...(rec.entry ? { entry_id: rec.entry } : {}),
       });
@@ -933,7 +999,7 @@ class IntelbrasDvrCard extends HTMLElement {
       .map(async (channel) => {
         try {
           found[channel] = (await this._hass.callWS({
-            type: "intelbras_dvr/recordings", channel, ...(day ? { day } : {}),
+            type: "intelbras_dvr/recordings", ...this._source(channel), ...(day ? { day } : {}),
           })).ranges;
         } catch (_) { /* played without knowing its gaps */ }
       }));
@@ -1019,7 +1085,8 @@ class IntelbrasDvrCard extends HTMLElement {
     // A moment the player already holds is only a jump inside the same video.
     const video = this._video();
     const hd = !this._all && this._quality === "hd";
-    if (video && rec.url && rec.at != null && at >= rec.at && rec.speed === rec.rate &&
+    const speed = this._onCard() ? 1 : rec.rate;
+    if (video && rec.url && rec.at != null && at >= rec.at && rec.speed === speed &&
         rec.hd === hd && video.seekable.length) {
       const offset = this._offsetOf(at);
       if (offset <= video.seekable.end(video.seekable.length - 1) - 2) {
@@ -1032,13 +1099,13 @@ class IntelbrasDvrCard extends HTMLElement {
       }
     }
     this._stop();
-    Object.assign(rec, { at, cursor: at, speed: rec.rate, hd });
+    Object.assign(rec, { at, cursor: at, speed, hd });
     this._fillPlayer();
     this._follow();
     const ask = this._ask;
     const start = (channel) => this._hass.callWS({
       type: "intelbras_dvr/playback/start",
-      channel,
+      ...this._source(channel),
       day: rec.day,
       second: Math.min(at, DAY - 1),
       length: WINDOW,
@@ -1077,8 +1144,14 @@ class IntelbrasDvrCard extends HTMLElement {
         this._drop(media.token);
         return;
       }
+      if (media.codec === "hevc" && !playsHevc()) {
+        this._drop(media.token);
+        throw new Error(this._t("no_hevc"));
+      }
       rec.token = media.token;
       rec.url = address(media.url);
+      // An iCSee camera starts at the full picture before the moment asked for.
+      if (media.at != null) rec.at = media.at;
     } catch (err) {
       if (this._ask !== ask) return;
       this._stop();
@@ -1119,14 +1192,21 @@ class IntelbrasDvrCard extends HTMLElement {
   _setRate(rate) {
     const rec = this._rec;
     rec.rate = rate;
+    if (this._onCard()) {
+      const video = this._video();
+      if (video) video.playbackRate = this._playRate();
+      this._syncControls();
+      return;
+    }
     if (rec.at != null && rec.cursor != null) this._playAt(rec.cursor);
     this._syncControls();
   }
 
-  // Videos always play at 1x; hls.js would otherwise speed up to catch the end of the playlist.
+  // The DVR's videos always play at 1x; hls.js would otherwise speed up to catch the end of the playlist.
   _holdRate(video, player = this._player) {
     const keep = () => {
-      if (this._video(player) === video && video.playbackRate !== 1) video.playbackRate = 1;
+      const rate = this._playRate();
+      if (this._video(player) === video && video.playbackRate !== rate) video.playbackRate = rate;
     };
     if (!video.dataset.held) {
       video.dataset.held = "1";
@@ -1276,7 +1356,7 @@ class IntelbrasDvrCard extends HTMLElement {
       }, { cls: "quality" });
     }
     const button = this._qualityButton;
-    if (!cell) button.remove();
+    if (!cell || this._onCard()) button.remove();
     else if (button.parentNode !== cell.el) cell.el.append(button);
     const channel = live && this._quality === "hd" ? this._rec.channel : null;
     const hd = this._hd;
@@ -1561,6 +1641,7 @@ class IntelbrasDvrCard extends HTMLElement {
     if (this._view !== "rec" || !this._parts) return;
     this._checkHd();
     const video = this._video();
+    this._fitShape(video || this._livePicture());
     if (this._isToday() && Date.now() - (this._refreshed || 0) > 120000) this._refreshRanges();
     if (video && rec.at != null) this._holdRate(video);
     if (this._seeking || rec.paused) return;
@@ -1751,6 +1832,7 @@ class IntelbrasDvrCard extends HTMLElement {
     this._grid.classList.toggle("live", !!camera);
     cell.badge.hidden = !camera || this._all;
     cell.badge.textContent = this._t("live");
+    this._fitShape(null);
     const nodes = [];
     if (camera) {
       this._paint(cell, camera);
@@ -1873,9 +1955,9 @@ class IntelbrasDvrCard extends HTMLElement {
     when.className = "when";
     const now = document.createElement("div");
     now.className = "now";
-    const before = this._button("mdi:account-arrow-left", this._t("person_prev"), () => this._jumpPerson(-1),
+    const before = this._button(this._onCard() ? "mdi:skip-previous" : "mdi:account-arrow-left", this._t("person_prev"), () => this._jumpPerson(-1),
       { text: false, cls: "round" });
-    const after = this._button("mdi:account-arrow-right", this._t("person_next"), () => this._jumpPerson(1),
+    const after = this._button(this._onCard() ? "mdi:skip-next" : "mdi:account-arrow-right", this._t("person_next"), () => this._jumpPerson(1),
       { text: false, cls: "round" });
     when.append(before, now, after);
 
@@ -1905,7 +1987,7 @@ class IntelbrasDvrCard extends HTMLElement {
     const live = this._button("", this._t("live"), () => this._goLive(), { cls: "pill golive" });
     right.append(live);
     const rate = this._button("mdi:play-speed", "1x", () => {
-      const rates = this._all ? RATES_ALL : RATES;
+      const rates = this._rates();
       this._setRate(rates[(rates.indexOf(this._rec.rate) + 1) % rates.length]);
     }, { cls: "pill" });
     rate.title = this._t("speed");
@@ -2073,10 +2155,10 @@ function resumeStream(node, { still, css, width, height }) {
 
 const RESUMING = new Map();
 
-function findVideo(root) {
+function findVideo(root, tag = "VIDEO") {
   for (const el of (root.shadowRoot || root).querySelectorAll("*")) {
-    if (el.tagName === "VIDEO") return el;
-    const inner = el.shadowRoot && findVideo(el);
+    if (el.tagName === tag) return el;
+    const inner = el.shadowRoot && findVideo(el, tag);
     if (inner) return inner;
   }
   return null;

@@ -1,0 +1,219 @@
+"""Gravações das câmeras iCSee contra uma câmera simulada (protocolo de verdade, vídeo de verdade)."""
+from __future__ import annotations
+
+import asyncio
+import os
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date, datetime, timedelta
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from fake_icsee import FakeCamera, footage  # noqa: E402
+
+from custom_components.intelbras_dvr import icsee  # noqa: E402
+from custom_components.intelbras_dvr.playback import PlaybackError  # noqa: E402
+from custom_components.intelbras_dvr.spans import joined, merged  # noqa: E402
+
+DAY = date(2026, 1, 10)
+TODAY = date(2026, 1, 12)
+MIDNIGHT = datetime(2026, 1, 10)
+
+
+@pytest.fixture(scope="module")
+def gops():
+    return footage()
+
+
+@pytest.fixture(autouse=True)
+def _rede_e_threads(socket_enabled):
+    """Libera a rede local e encerra as threads do teste."""
+    yield
+    while POOLS:
+        POOLS.pop().shutdown()
+
+
+POOLS: list[ThreadPoolExecutor] = []
+
+
+class FakeHass:
+    def __init__(self) -> None:
+        self.pool = ThreadPoolExecutor(4)
+        POOLS.append(self.pool)
+
+    def async_add_executor_job(self, func, *args):
+        return asyncio.get_running_loop().run_in_executor(self.pool, func, *args)
+
+    def async_create_background_task(self, coro, _name):
+        return asyncio.create_task(coro)
+
+
+async def camera_and_fake(gops, password="segredo"):
+    fake = FakeCamera(gops, icsee.sofia_hash("segredo"), clock=lambda: datetime(2026, 1, 12, 12))
+    port = await fake.start()
+    return icsee.IcseeCamera("127.0.0.1", port, "usuario", password), fake
+
+
+def probe(session) -> tuple[int, list[float]]:
+    out = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time", "-of", "csv=p=0",
+         os.path.join(session.folder, "index.m3u8")], capture_output=True, text=True, check=True)
+    assert not out.stderr, out.stderr
+    times = [float(line.strip(",")) for line in out.stdout.split()]
+    return len(times), times
+
+
+def decodes(session) -> str:
+    return subprocess.run(["ffmpeg", "-v", "error", "-i", os.path.join(session.folder, "index.m3u8"),
+                           "-fps_mode", "passthrough", "-enc_time_base", "1:1000", "-f", "null", "-"],
+                          capture_output=True, text=True).stderr
+
+
+async def prepare(camera, start, seconds):
+    return await icsee.async_prepare(camera, FakeHass(), start, start + timedelta(seconds=seconds), TODAY)
+
+
+async def finish(session):
+    await asyncio.wait_for(session._task, 40)
+    assert session.error is None
+
+
+def test_resumo_da_senha():
+    assert icsee.sofia_hash("") == "tlJwpbo6"
+
+
+async def test_lista_o_dia_inteiro_por_paginas_e_guarda(gops):
+    camera, fake = await camera_and_fake(gops)
+    found = await camera.day(DAY, TODAY)
+    assert len(found) == 138
+    assert fake.searches == 3
+    assert merged(((r.start, r.end) for r in found), MIDNIGHT, 2) == [[0, 10800], [14400, 86400]]
+    assert sum(r.motion for r in found) == 23
+    await asyncio.gather(*(camera.day(DAY, TODAY) for _ in range(5)))
+    assert (fake.searches, fake.logins) == (3, 1)
+
+
+async def test_dia_sem_gravacao(gops):
+    camera, _fake = await camera_and_fake(gops)
+    assert await camera.day(date(2026, 1, 13), TODAY) == []
+    with pytest.raises(PlaybackError):
+        await prepare(camera, datetime(2026, 1, 13, 1), 60)
+
+
+async def test_senha_errada_tenta_uma_vez_so(gops):
+    camera, fake = await camera_and_fake(gops, "outra")
+    for _ in range(4):
+        with pytest.raises(icsee.IcseeLoginError):
+            await camera.day(DAY, TODAY)
+    assert fake.logins == 1
+
+
+async def test_camera_fora_do_ar():
+    camera = icsee.IcseeCamera("127.0.0.1", 9, "usuario", "x")
+    with pytest.raises(icsee.IcseeError):
+        await camera.day(DAY, TODAY)
+
+
+async def test_toca_do_meio_e_passa_de_um_arquivo_ao_outro(gops):
+    camera, fake = await camera_and_fake(gops)
+    # 01:09:31 até 01:10:31: atravessa a divisa das 01:10.
+    session = await prepare(camera, datetime(2026, 1, 10, 1, 9, 31), 60)
+    await session.async_start()
+    await finish(session)
+    assert session.at == 3600 + 9 * 60 + 30
+    assert session.codec == "hevc"
+    assert len(fake.claims) == 2
+    count, times = probe(session)
+    assert decodes(session) == ""
+    assert times == sorted(times) and times[0] == 0
+    # O relógio do vídeo não pode andar mais depressa que o da gravação.
+    assert abs(times[-1] - 62) < 1.5
+    assert count == pytest.approx(62 * 12.5, abs=30)
+    assert max(b - a for a, b in zip(times, times[1:])) < 0.6
+    assert not fake.writes
+    await session.async_close()
+    assert not os.path.exists(session.folder)
+
+
+async def test_buraco_na_gravacao_some_do_video(gops):
+    camera, _fake = await camera_and_fake(gops)
+    session = await prepare(camera, datetime(2026, 1, 10, 2, 59, 40), 3600 + 40)
+    await session.async_start()
+    await finish(session)
+    _count, times = probe(session)
+    ranges = session._ranges
+    assert joined(ranges, 14400) == joined(ranges, 10800) == 10800
+    assert abs(times[-1] - 40) < 1.5
+    await session.async_close()
+
+
+async def test_conexao_que_cai_retoma_sem_repetir(gops):
+    camera, fake = await camera_and_fake(gops)
+    fake.drop_after = 8
+    session = await prepare(camera, datetime(2026, 1, 10, 5, 0, 0), 60)
+    await session.async_start()
+    await finish(session)
+    assert fake.logins == 3
+    _count, times = probe(session)
+    assert decodes(session) == ""
+    assert times == sorted(times)
+    assert abs(times[-1] - 60) < 1.5
+    # O relógio volta a bater com o da gravação, com no máximo um grupo perdido.
+    assert max(b - a for a, b in zip(times, times[1:])) < 4.5
+    await session.async_close()
+
+
+async def test_espera_o_player_e_fecha_no_meio(gops, monkeypatch):
+    monkeypatch.setattr(icsee, "LEAD_SEGMENTS", 5)
+    camera, fake = await camera_and_fake(gops)
+    # Umas 20 vezes o tempo real; a câmera de verdade entrega a umas 7.
+    fake.pause = 0.1
+    session = await prepare(camera, datetime(2026, 1, 10, 6, 0, 0), 1800)
+    await session.async_start()
+    await asyncio.sleep(2)
+    made = session._made
+    await asyncio.sleep(1.5)
+    assert session._made == made <= 12
+    session.wanted = 9
+    await asyncio.sleep(1.5)
+    assert session._made > made
+    await session.async_close()
+    await asyncio.sleep(0.2)
+    assert fake.open == 0
+    assert not os.path.exists(session.folder)
+
+
+async def test_dois_ao_mesmo_tempo(gops):
+    camera, _fake = await camera_and_fake(gops)
+    sessions = [await prepare(camera, datetime(2026, 1, 10, hour, 0, 0), 30) for hour in (7, 8)]
+    await asyncio.gather(*(s.async_start() for s in sessions))
+    for session in sessions:
+        await finish(session)
+        assert decodes(session) == ""
+        await session.async_close()
+
+
+def test_entidade_que_nao_e_icsee(monkeypatch):
+    registry = SimpleNamespace(async_get=lambda _id: SimpleNamespace(config_entry_id="e"))
+    monkeypatch.setattr(icsee.er, "async_get", lambda _hass: registry)
+    entry = SimpleNamespace(domain="outra", entry_id="e", data={}, options={})
+    hass = SimpleNamespace(data={}, config_entries=SimpleNamespace(async_get_entry=lambda _id: entry))
+    allowed = SimpleNamespace(permissions=SimpleNamespace(check_entity=lambda *_: True))
+    with pytest.raises(icsee.IcseeError):
+        icsee.camera_for(hass, allowed, "camera.x")
+    entry.domain = "icsee_ptz"
+    entry.data = {"host": "h", "port": 34567, "username": "usuario", "password": "a"}
+    first = icsee.camera_for(hass, allowed, "camera.x")
+    assert icsee.camera_for(hass, allowed, "camera.x") is first
+    # Senha trocada no Home Assistant: a pausa por acesso recusado não vale para a nova.
+    entry.data = {**entry.data, "password": "b"}
+    assert icsee.camera_for(hass, allowed, "camera.x") is not first
+    denied = SimpleNamespace(permissions=SimpleNamespace(check_entity=lambda *_: False))
+    with pytest.raises(icsee.Unauthorized):
+        icsee.camera_for(hass, denied, "camera.x")
