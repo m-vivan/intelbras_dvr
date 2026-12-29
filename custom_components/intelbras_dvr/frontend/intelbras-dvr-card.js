@@ -349,6 +349,10 @@ class IntelbrasDvrCard extends HTMLElement {
     document.removeEventListener("visibilitychange", this._onVisible);
     this._dropHd();
     this._quality = "sd";
+    // Closing the dialog ends the conversion; a dashboard that only moves the card keeps it.
+    setTimeout(() => {
+      if (!this.isConnected && this._rec.at != null) this._stop();
+    }, 2000);
   }
 
   getCardSize() {
@@ -1635,6 +1639,7 @@ class IntelbrasDvrCard extends HTMLElement {
     const left = Math.round((second / DAY) * track.offsetWidth);
     if (Math.abs(scroll.scrollLeft - left) < 1) return;
     this._autoUntil = performance.now() + 250;
+    this._autoLeft = left;
     scroll.scrollLeft = left;
   }
 
@@ -1941,7 +1946,7 @@ class IntelbrasDvrCard extends HTMLElement {
     const arm = () => {
       clearTimeout(settle);
       settle = setTimeout(() => {
-        if (held || drag) return;
+        if (held || drag || !this.isConnected) return;
         if (!this._parts || this._parts.scroll !== scroll || !this._seeking) return;
         const second = this._center();
         this._seeking = false;
@@ -1950,6 +1955,10 @@ class IntelbrasDvrCard extends HTMLElement {
     };
     scroll.addEventListener("scroll", () => {
       if (performance.now() < (this._autoUntil || 0)) return;
+      // The event of our own scroll can come late on a busy phone, and a closing dialog
+      // scrolls the strip to zero: neither is a drag, and each would start another video.
+      if (!this._seeking && Math.abs(scroll.scrollLeft - this._autoLeft) < 2) return;
+      if (!this.isConnected || !scroll.clientWidth) return;
       this._seeking = true;
       this._parts.now.textContent = clock(this._center());
       this._parts.live.classList.remove("on");
