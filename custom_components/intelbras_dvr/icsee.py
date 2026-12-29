@@ -21,6 +21,7 @@ import struct
 import tempfile
 import threading
 import time as clock
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 from fractions import Fraction
@@ -46,7 +47,7 @@ ICSEE_DOMAIN = "icsee_ptz"
 CAMERAS = f"{DOMAIN}_icsee"
 DEFAULT_PORT = 34567
 
-LOGIN, KEEPALIVE, PLAY, CLAIM, SEARCH = 1000, 1006, 1420, 1424, 1440
+LOGIN, PLAY, CLAIM, SEARCH = 1000, 1420, 1424, 1440
 MEDIA = (1422, 1426)
 OK = (100, 110, 111, 515)
 NOTHING_FOUND = 109
@@ -54,9 +55,19 @@ WRONG_LOGIN = (106, 203, 204, 205, 206)
 # A câmera devolve no máximo isto por consulta e não avisa que há mais.
 PAGE = 64
 TIMEOUT = 12
-KEEPALIVE_SECONDS = 10
 # Falhas seguidas, sem nenhum quadro novo, antes de desistir.
-RETRIES = 3
+RETRIES = 2
+RETRY_SECONDS = 3
+# "Não permitido": a câmera só abre uma reprodução por vez e ainda está presa a outra.
+BUSY = 103
+BUSY_TRIES = 4
+# Depois de falhar, a câmera fica este tempo sem receber pedidos: insistir a derruba.
+REST_SECONDS = 30
+# Segmentos prontos com que uma reprodução dá a vez a outro pedido.
+YIELD_SEGMENTS = 5
+# Quanto esperar a câmera parar de enviar antes de fechar a conexão.
+STOP_SECONDS = 3
+QUIET_SECONDS = 0.5
 # Menor distância entre dois quadros, em milissegundos.
 MIN_STEP = 10
 
@@ -75,6 +86,14 @@ class IcseeError(Exception):
 
 class IcseeLoginError(IcseeError):
     """A câmera recusou o acesso."""
+
+
+class IcseeBusy(IcseeError):
+    """A câmera está presa a outra reprodução."""
+
+
+class IcseeResting(IcseeError):
+    """A câmera falhou há pouco e está em descanso."""
 
 
 @dataclass(frozen=True)
@@ -159,7 +178,10 @@ class Demuxer:
 
 
 class Connection:
-    """Uma sessão na câmera. Quem lê dita o ritmo: parar de ler segura o envio."""
+    """Uma sessão na câmera, sempre dentro da vez de `IcseeCamera.turn`.
+
+    Nunca pare de ler no meio de um download: o envio preso trava a câmera inteira.
+    """
 
     def __init__(self, camera: IcseeCamera) -> None:
         self._camera = camera
@@ -178,8 +200,9 @@ class Connection:
                 "EncryptType": "MD5", "LoginType": "DVRIP-Web",
                 "PassWord": sofia_hash(camera.password), "UserName": camera.username,
             })
-        except (TimeoutError, OSError) as err:
+        except (TimeoutError, OSError, asyncio.IncompleteReadError) as err:
             await self.__aexit__()
+            camera.rest()
             raise IcseeError(f"a câmera não respondeu ({type(err).__name__})") from err
         except BaseException:
             await self.__aexit__()
@@ -244,13 +267,34 @@ class IcseeCamera:
     password: str = field(repr=False)
     channel: int = 0
     blocked_until: float = 0
+    resting_until: float = 0
+    waiting: int = 0
     _days: dict[date, tuple[float, list[Recording]]] = field(default_factory=dict, repr=False)
     _lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
+    _turn: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
 
     def check_blocked(self) -> None:
         # Insistir com a senha errada tranca a conta na câmera, e aí cai até o ao vivo.
         if clock.monotonic() < self.blocked_until:
             raise IcseeLoginError("a câmera recusou o acesso há pouco; nova tentativa em até 5 minutos")
+        if clock.monotonic() < self.resting_until:
+            raise IcseeResting("a câmera parou de responder; tente de novo em meio minuto")
+
+    def rest(self) -> None:
+        self.resting_until = clock.monotonic() + REST_SECONDS
+
+    @asynccontextmanager
+    async def turn(self):
+        """A vez de falar com a câmera: uma conexão nossa por vez."""
+        self.waiting += 1
+        try:
+            await self._turn.acquire()
+        finally:
+            self.waiting -= 1
+        try:
+            yield
+        finally:
+            self._turn.release()
 
     def block(self) -> None:
         self.blocked_until = clock.monotonic() + LOGIN_LOCKOUT_BACKOFF
@@ -276,7 +320,7 @@ class IcseeCamera:
         begin = datetime.combine(day, time.min)
         end = begin + timedelta(days=1, seconds=-1)
         found: dict[str, Recording] = {}
-        async with Connection(self) as conn:
+        async with self.turn(), Connection(self) as conn:
             while True:
                 reply = await conn.request(SEARCH, {
                     "Name": "OPFileQuery",
@@ -453,6 +497,7 @@ class IcseePlayback(Playback):
         self._writer: HlsWriter | None = None
         # Um só relógio do começo ao fim: recomeçar a cada arquivo amontoaria quadros na emenda.
         self._pace: Pace | None = None
+        self._paused = False
 
     async def async_start(self) -> None:
         self.folder = await self.hass.async_add_executor_job(tempfile.mkdtemp, None, f"{DOMAIN}_")
@@ -480,31 +525,63 @@ class IcseePlayback(Playback):
             _LOGGER.warning("Gravação de %s: %s", self.camera.host, self.error)
 
     async def _download(self) -> None:
-        # O último quadro-chave entregue; é dele que se retoma se a conexão cair.
+        # O último quadro-chave entregue; é dele que se retoma.
         reached = self.start - timedelta(seconds=1)
         failures = 0
         queue = list(self._queue)
-        while queue:
+        while queue and not self._closed:
+            if reached >= self.start and await self._ahead() > LEAD_SEGMENTS // 2:
+                # Vídeo de sobra: a câmera descansa, sem conexão aberta, até o player chegar perto.
+                await asyncio.sleep(0.4)
+                continue
             before = reached
             try:
-                async with Connection(self.camera) as conn:
-                    while queue:
-                        async for stamp in self._file(conn, queue[0], reached, failures > 0):
-                            reached = stamp
-                            failures = 0
-                        queue.pop(0)
-                    return
-            except IcseeLoginError:
+                async with self.camera.turn():
+                    if self._closed:
+                        return
+                    async with Connection(self.camera) as conn:
+                        while queue and not self._closed:
+                            async for stamp in self._file(conn, queue[0], reached):
+                                reached = stamp
+                                failures = 0
+                            if self._paused:
+                                break
+                            queue.pop(0)
+            except (IcseeLoginError, IcseeResting, IcseeBusy):
                 raise
             except (IcseeError, TimeoutError, OSError, asyncio.IncompleteReadError) as err:
                 failures = 1 if reached > before else failures + 1
                 _LOGGER.debug("Conexão com %s caiu (%s); retomando de %s", self.camera.host, err, reached)
-                if failures >= RETRIES:
+                if failures >= RETRIES or clock.monotonic() < self.camera.resting_until:
+                    self.camera.rest()
                     raise IcseeError("a câmera parou de responder") from err
-                await asyncio.sleep(failures)
+                await asyncio.sleep(RETRY_SECONDS)
 
-    async def _file(self, conn: Connection, rec: Recording, reached: datetime, again: bool):
+    async def _enough(self) -> bool:
+        """Se é hora de parar no próximo quadro-chave: vídeo de sobra, ou alguém esperando a vez."""
+        ahead = await self._ahead()
+        return ahead > LEAD_SEGMENTS or (self.camera.waiting > 0 and ahead > YIELD_SEGMENTS)
+
+    async def _claim(self, conn: Connection, rec: Recording, what: dict) -> bool:
+        for attempt in range(BUSY_TRIES):
+            if attempt:
+                await asyncio.sleep(attempt)
+            reply = await conn.request(
+                CLAIM, {"Name": "OPPlayBack", "OPPlayBack": {"Action": "Claim", **what}}
+            )
+            code = reply.get("Ret")
+            if code in OK:
+                return True
+            _LOGGER.debug("A câmera não abriu %s: %s", rec.name, code)
+            if code != BUSY:
+                # Um arquivo apagado pela câmera nesse meio-tempo não derruba os seguintes.
+                return False
+        raise IcseeBusy("a câmera está ocupada com outra reprodução; tente de novo em instantes")
+
+    async def _file(self, conn: Connection, rec: Recording, reached: datetime):
         """Entrega um arquivo aos segmentos; devolve a hora de cada quadro-chave aceito."""
+        self._paused = False
+        again = reached >= self.start
         begin = max(rec.start, min(max(reached, self.start), rec.end - timedelta(seconds=1)))
         what = {
             "StartTime": begin.strftime(_TIME), "EndTime": rec.end.strftime(_TIME),
@@ -513,28 +590,29 @@ class IcseePlayback(Playback):
                 "TransMode": "TCP",
             },
         }
-        claim = await conn.request(CLAIM, {"Name": "OPPlayBack", "OPPlayBack": {"Action": "Claim", **what}})
-        if claim.get("Ret") not in OK:
-            # Um arquivo apagado pela câmera nesse meio-tempo não derruba os seguintes.
-            _LOGGER.debug("A câmera não abriu %s: %s", rec.name, claim.get("Ret"))
+        if not await self._claim(conn, rec, what):
             return
         await conn.send(PLAY, {"Name": "OPPlayBack", "OPPlayBack": {"Action": "DownloadStart", **what}})
         demuxer = Demuxer()
         skipping = True
         got = False
-        while True:
+        ended = False
+        done = False
+        while not done:
             kind, data = await conn.read()
+            if self._closed:
+                break
             if kind not in MEDIA:
                 continue
             if not data:
                 if got:
+                    ended = True
                     break
                 got = True
                 continue
             got = True
             batch = []
             keys = []
-            done = False
             for frame in demuxer.feed(data):
                 stamp = None
                 if frame.key:
@@ -545,6 +623,10 @@ class IcseePlayback(Playback):
                     skipping = frame.stamp is None or (again and frame.stamp <= reached)
                     if skipping:
                         continue
+                    if self.at is not None and await self._enough():
+                        # Este grupo fica inteiro para a próxima vez.
+                        self._paused = done = True
+                        break
                     if frame.codec is None:
                         raise IcseeError("formato de vídeo desconhecido")
                     self.codec = self.codec or frame.codec
@@ -565,26 +647,29 @@ class IcseePlayback(Playback):
                 await self.hass.async_add_executor_job(self._writer.add, self.codec, batch)
             for stamp in keys:
                 yield stamp
-            if done:
-                break
-            if keys:
-                await self._wait_player(conn)
         await conn.send(PLAY, {"Name": "OPPlayBack", "OPPlayBack": {"Action": "DownloadStop", **what}})
+        if not ended:
+            await self._quiet(conn)
 
-    async def _wait_player(self, conn: Connection) -> None:
-        """Com bastante vídeo pronto à frente, deixa a câmera descansar sem perder a sessão."""
-        told = clock.monotonic()
-        while await self._ahead() > LEAD_SEGMENTS:
-            await asyncio.sleep(0.4)
-            if clock.monotonic() - told > KEEPALIVE_SECONDS:
-                told = clock.monotonic()
-                await conn.send(KEEPALIVE, {"Name": "KeepAlive"})
+    async def _quiet(self, conn: Connection) -> None:
+        """Lê o que ainda vier: fechar no meio do envio deixa a câmera presa a esta reprodução."""
+        limit = clock.monotonic() + STOP_SECONDS
+        try:
+            while clock.monotonic() < limit:
+                kind, data = await conn.read(QUIET_SECONDS)
+                if kind in MEDIA and not data:
+                    return
+        except TimeoutError:
+            return
 
     async def async_close(self) -> None:
         self._closed = True
         if self._task and not self._task.done():
-            self._task.cancel()
-            await asyncio.gather(self._task, return_exceptions=True)
+            # Dá tempo de encerrar a reprodução na câmera antes de cortar.
+            await asyncio.wait({self._task}, timeout=STOP_SECONDS + 2)
+            if not self._task.done():
+                self._task.cancel()
+                await asyncio.gather(self._task, return_exceptions=True)
         await super().async_close()
 
 

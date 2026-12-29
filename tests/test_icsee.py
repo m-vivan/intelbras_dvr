@@ -5,6 +5,7 @@ import asyncio
 import os
 import subprocess
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -75,6 +76,11 @@ def decodes(session) -> str:
                           capture_output=True, text=True).stderr
 
 
+def kind_to_camera(fake) -> None:
+    """O que derrubou a câmera de verdade não pode voltar a acontecer."""
+    assert (fake.aborted, fake.stalled, fake.together, fake.refused) == (0, 0, 1, 0)
+
+
 async def prepare(camera, start, seconds):
     return await icsee.async_prepare(camera, FakeHass(), start, start + timedelta(seconds=seconds), TODAY)
 
@@ -100,7 +106,7 @@ async def test_lista_o_dia_inteiro_por_paginas_e_guarda(gops):
 
 
 async def test_dia_sem_gravacao(gops):
-    camera, _fake = await camera_and_fake(gops)
+    camera, fake = await camera_and_fake(gops)
     assert await camera.day(date(2026, 1, 13), TODAY) == []
     with pytest.raises(PlaybackError):
         await prepare(camera, datetime(2026, 1, 13, 1), 60)
@@ -138,11 +144,12 @@ async def test_toca_do_meio_e_passa_de_um_arquivo_ao_outro(gops):
     assert max(b - a for a, b in zip(times, times[1:])) < 0.6
     assert not fake.writes
     await session.async_close()
+    kind_to_camera(fake)
     assert not os.path.exists(session.folder)
 
 
 async def test_buraco_na_gravacao_some_do_video(gops):
-    camera, _fake = await camera_and_fake(gops)
+    camera, fake = await camera_and_fake(gops)
     session = await prepare(camera, datetime(2026, 1, 10, 2, 59, 40), 3600 + 40)
     await session.async_start()
     await finish(session)
@@ -160,6 +167,7 @@ async def test_conexao_que_cai_retoma_sem_repetir(gops):
     await session.async_start()
     await finish(session)
     assert fake.logins == 3
+    assert fake.together == 1
     _count, times = probe(session)
     assert decodes(session) == ""
     assert times == sorted(times)
@@ -169,34 +177,95 @@ async def test_conexao_que_cai_retoma_sem_repetir(gops):
     await session.async_close()
 
 
-async def test_espera_o_player_e_fecha_no_meio(gops, monkeypatch):
-    monkeypatch.setattr(icsee, "LEAD_SEGMENTS", 5)
+async def test_solta_a_camera_quando_ha_video_de_sobra(gops, monkeypatch):
+    monkeypatch.setattr(icsee, "LEAD_SEGMENTS", 6)
     camera, fake = await camera_and_fake(gops)
-    # Umas 20 vezes o tempo real; a câmera de verdade entrega a umas 7.
-    fake.pause = 0.1
-    session = await prepare(camera, datetime(2026, 1, 10, 6, 0, 0), 1800)
+    fake.pause = 0.05
+    session = await prepare(camera, datetime(2026, 1, 10, 6, 0, 0), 60)
     await session.async_start()
     await asyncio.sleep(2)
+    # Nada aberto enquanto o player não chega perto.
+    assert fake.open == 0 and not session._task.done()
     made = session._made
-    await asyncio.sleep(1.5)
-    assert session._made == made <= 12
-    session.wanted = 9
-    await asyncio.sleep(1.5)
-    assert session._made > made
+    assert made <= 12
+    for wanted in range(5, 31):
+        session.wanted = wanted
+        await asyncio.sleep(0.15)
+    session.wanted = 99
+    await finish(session)
+    assert fake.logins > 2
+    count, times = probe(session)
+    assert decodes(session) == ""
+    # As emendas não perdem nem repetem quadros.
+    assert count == 60 * 12.5
+    assert max(b - a for a, b in zip(times, times[1:])) < 0.2
+    assert abs(times[-1] - 60) < 1.5
     await session.async_close()
-    await asyncio.sleep(0.2)
-    assert fake.open == 0
-    assert not os.path.exists(session.folder)
+    kind_to_camera(fake)
 
 
-async def test_dois_ao_mesmo_tempo(gops):
-    camera, _fake = await camera_and_fake(gops)
-    sessions = [await prepare(camera, datetime(2026, 1, 10, hour, 0, 0), 30) for hour in (7, 8)]
+async def test_fecha_no_meio_com_educacao(gops):
+    camera, fake = await camera_and_fake(gops)
+    fake.pause = 0.05
+    session = await prepare(camera, datetime(2026, 1, 10, 6, 0, 0), 1800)
+    await session.async_start()
+    await session.async_close()
+    await asyncio.sleep(0.1)
+    assert fake.open == 0 and not os.path.exists(session.folder)
+    kind_to_camera(fake)
+
+
+async def test_saltos_em_sequencia(gops):
+    camera, fake = await camera_and_fake(gops)
+    fake.pause = 0.05
+    for minute in range(4):
+        session = await prepare(camera, datetime(2026, 1, 10, 6, minute, 0), 1800)
+        await session.async_start()
+        await session.async_close()
+    kind_to_camera(fake)
+
+
+async def test_dois_ao_mesmo_tempo_se_revezam(gops):
+    camera, fake = await camera_and_fake(gops)
+    fake.pause = 0.03
+    sessions = [await prepare(camera, datetime(2026, 1, 10, hour, 0, 0), 60) for hour in (7, 8)]
+    listing = asyncio.create_task(camera.day(date(2026, 1, 11), TODAY))
     await asyncio.gather(*(s.async_start() for s in sessions))
+    for session in sessions:
+        session.wanted = 99
+    assert await listing
     for session in sessions:
         await finish(session)
         assert decodes(session) == ""
         await session.async_close()
+    kind_to_camera(fake)
+
+
+async def test_camera_presa_a_outra_reproducao(gops, monkeypatch):
+    camera, fake = await camera_and_fake(gops)
+    fake.stuck_until = time.monotonic() + 0.5
+    session = await prepare(camera, datetime(2026, 1, 10, 7, 0, 0), 20)
+    await session.async_start()
+    await finish(session)
+    assert session.at == 7 * 3600 and fake.refused == 1
+    await session.async_close()
+    monkeypatch.setattr(icsee, "BUSY_TRIES", 2)
+    fake.stuck_until = time.monotonic() + 60
+    session = await prepare(camera, datetime(2026, 1, 10, 7, 0, 0), 20)
+    with pytest.raises(PlaybackError, match="ocupada"):
+        await session.async_start()
+
+
+async def test_camera_que_cai_tem_descanso(gops):
+    camera, fake = await camera_and_fake(gops)
+    await camera.day(DAY, TODAY)
+    fake.server.close()
+    session = await prepare(camera, datetime(2026, 1, 10, 7, 0, 0), 20)
+    with pytest.raises(PlaybackError):
+        await session.async_start()
+    session = await prepare(camera, datetime(2026, 1, 10, 7, 0, 0), 20)
+    with pytest.raises(PlaybackError, match="meio minuto"):
+        await session.async_start()
 
 
 def test_entidade_que_nao_e_icsee(monkeypatch):

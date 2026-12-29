@@ -10,6 +10,7 @@ import re
 import struct
 import subprocess
 import sys
+import time
 from datetime import datetime, timedelta
 
 HEADER = struct.Struct("<BBBBIIBBHI")
@@ -42,6 +43,13 @@ class FakeCamera:
         self.searches = 0
         self.open = 0
         self.sent_gops = 0
+        # Como a de verdade: uma reprodução por vez, e o que a derruba fica anotado.
+        self.playing: set[object] = set()
+        self.refused = 0
+        self.aborted = 0
+        self.stalled = 0
+        self.together = 0
+        self.stuck_until = 0.0
         self.claims: list[tuple[str, str]] = []
         self.writes: set[str] = set()
         self.drop_after: int | None = None
@@ -68,7 +76,9 @@ class FakeCamera:
 
     async def _client(self, reader, writer) -> None:
         self.open += 1
+        self.together = max(self.together, self.open)
         playing = None
+        me = object()
 
         def send(message: int, body) -> None:
             data = body if isinstance(body, bytes) else json.dumps(body).encode() + b"\n\x00"
@@ -95,14 +105,18 @@ class FakeCamera:
                 self.sent_gops += 1
                 if self.drop_after is not None and self.sent_gops >= self.drop_after:
                     self.drop_after = None
+                    self.playing.discard(me)
                     writer.transport.abort()
                     return
+                began = time.monotonic()
                 await writer.drain()
+                self.stalled += time.monotonic() - began > 1
                 await asyncio.sleep(self.pause)
                 stamp += GOP
             if carry:
                 send(1426, carry)
             send(1426, b"")
+            self.playing.discard(me)
             await writer.drain()
 
         try:
@@ -124,12 +138,19 @@ class FakeCamera:
                     send(1441, {"Ret": 100, "OPFileQuery": page} if page else {"Ret": 109})
                 elif message == 1424:
                     what = asked["OPPlayBack"]
-                    self.claims.append((what["Parameter"]["FileName"], what["StartTime"]))
-                    send(1425, {"Ret": 100})
+                    if self.playing - {me} or time.monotonic() < self.stuck_until:
+                        self.refused += 1
+                        send(1425, {"Ret": 103})
+                    else:
+                        self.playing.add(me)
+                        self.claims.append((what["Parameter"]["FileName"], what["StartTime"]))
+                        send(1425, {"Ret": 100})
                 elif message == 1420:
                     what = asked["OPPlayBack"]
                     if playing:
                         playing.cancel()
+                    if what["Action"] == "DownloadStop":
+                        self.playing.discard(me)
                     if what["Action"] == "DownloadStart":
                         playing = asyncio.create_task(
                             play(*(datetime.strptime(what[k], TIME) for k in ("StartTime", "EndTime"))))
@@ -140,6 +161,8 @@ class FakeCamera:
             pass
         finally:
             self.open -= 1
+            self.aborted += me in self.playing
+            self.playing.discard(me)
             if playing:
                 playing.cancel()
             writer.close()
@@ -152,6 +175,7 @@ async def _main() -> None:
     while True:
         await asyncio.sleep(5)
         print(f"logins={fake.logins} buscas={fake.searches} abertas={fake.open} "
+              f"cortadas={fake.aborted} travadas={fake.stalled} recusas={fake.refused} juntas={fake.together} "
               f"trechos={len(fake.claims)} enviados={fake.sent_gops} outros={sorted(fake.writes)}", flush=True)
 
 
