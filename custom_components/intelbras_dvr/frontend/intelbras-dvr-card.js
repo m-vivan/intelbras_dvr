@@ -294,7 +294,10 @@ class IntelbrasDvrCard extends HTMLElement {
   }
 
   setConfig(config) {
-    this._config = { columns: 2, ...config };
+    // Each camera may come as an id or as { entity, name }, as in Home Assistant's own cards.
+    const listed = (config.entities || []).map((item) => (typeof item === "string" ? { entity: item } : item));
+    this._names = Object.fromEntries(listed.filter((item) => item.name).map((item) => [item.entity, item.name]));
+    this._config = { columns: 2, ...config, entities: listed.map((item) => item.entity) };
     if (!this._view) this._view = this._config.default_view === "timeline" ? "rec" : "live";
     if (this._hass) this._start();
   }
@@ -314,8 +317,9 @@ class IntelbrasDvrCard extends HTMLElement {
   }
 
   _start() {
-    // A card made for some cameras opens its timeline on the first of them.
-    const [first] = this._chosenChannels();
+    // `camera` picks where the timeline opens; otherwise it is the first of the chosen ones.
+    const first = this._config.camera
+      ? this._cameraChannel(this._config.camera) : this._chosenChannels()[0];
     if (first) this._rec.channel = first;
     if (this._view === "rec") this._loadDay();
     else this._render();
@@ -382,6 +386,7 @@ class IntelbrasDvrCard extends HTMLElement {
   }
 
   _name(entityId) {
+    if (this._names[entityId]) return this._names[entityId];
     const registry = (this._hass.entities || {})[entityId];
     // The DVR names its channels in one language; a name the user gave is kept.
     const stock = registry && registry.platform === PLATFORM &&
@@ -528,8 +533,10 @@ class IntelbrasDvrCard extends HTMLElement {
     bar.className = "bar";
     const title = document.createElement("div");
     title.className = "title";
-    title.textContent = this._config.title || this._t("cameras");
     const mosaic = this._view === "live" || this._all;
+    // With other cameras one tap away, the title says which one is on screen.
+    title.textContent = this._config.title ||
+      (this._config.camera && !mosaic ? this._label(this._rec.channel) : this._t("cameras"));
     bar.append(
       title,
       this._button("mdi:view-grid-outline", this._t("mosaic"),
@@ -2005,6 +2012,121 @@ class IntelbrasDvrCard extends HTMLElement {
     scroll.addEventListener("pointerup", release);
     scroll.addEventListener("pointercancel", release);
   }
+}
+
+// Every live picture of the dashboard, the ones inside nested shadow roots included.
+function dashboardStreams() {
+  const found = [];
+  const walk = (root, inside) => {
+    for (const el of root.querySelectorAll("*")) {
+      if (inside && el.localName === "ha-camera-stream") found.push(el);
+      else if (el.shadowRoot) walk(el.shadowRoot, inside || el.localName === "hui-root");
+    }
+  };
+  walk(document, false);
+  return found;
+}
+
+const PAUSED = new Map();
+const PAUSERS = new Set();
+let pauseTimer = null;
+
+// Leaving the page is what makes Home Assistant's player close the connection, so the live
+// picture is swapped for its last frame instead of only being paused.
+function pauseStream(node) {
+  const box = node.getBoundingClientRect();
+  const video = findVideo(node);
+  const still = document.createElement("canvas");
+  const wide = video && video.videoWidth;
+  still.style.cssText = `display:block;width:100%;height:${box.height}px;`;
+  if (wide) {
+    // The size on screen is enough: a 4K frame per camera would weigh on a phone.
+    still.width = Math.min(wide, Math.round(box.width * (window.devicePixelRatio || 1))) || wide;
+    still.height = Math.round(still.width * video.videoHeight / wide);
+    still.style.objectFit = getComputedStyle(video).objectFit;
+    try { still.getContext("2d").drawImage(video, 0, 0, still.width, still.height); } catch (_) { /* blank */ }
+  }
+  node.replaceWith(still);
+  PAUSED.set(node, { still, css: node.style.cssText, width: box.width, height: box.height });
+}
+
+// The still stays in place until the camera is moving again.
+function resumeStream(node, { still, css, width, height }) {
+  if (!still.isConnected) return;
+  node.style.cssText = `${css};position:absolute;visibility:hidden;width:${width}px;height:${height}px;`;
+  still.before(node);
+  const since = Date.now();
+  const wait = setInterval(() => {
+    const video = findVideo(node);
+    const moving = video && video.readyState > 2 && video.currentTime > 0;
+    if (!moving && Date.now() - since < 10000 && node.isConnected) return;
+    clearInterval(wait);
+    node.style.cssText = css;
+    still.remove();
+  }, 100);
+  RESUMING.set(node, () => {
+    clearInterval(wait);
+    node.style.cssText = css;
+    still.remove();
+  });
+}
+
+const RESUMING = new Map();
+
+function findVideo(root) {
+  for (const el of (root.shadowRoot || root).querySelectorAll("*")) {
+    if (el.tagName === "VIDEO") return el;
+    const inner = el.shadowRoot && findVideo(el);
+    if (inner) return inner;
+  }
+  return null;
+}
+
+function syncPause() {
+  if (PAUSERS.size) {
+    for (const node of dashboardStreams()) {
+      // Reopened before the picture was back: finish that swap, then start this one.
+      if (RESUMING.has(node)) RESUMING.get(node)();
+      RESUMING.delete(node);
+      pauseStream(node);
+    }
+    // A camera that comes back, or a card drawn meanwhile, is paused too.
+    if (!pauseTimer) pauseTimer = setInterval(syncPause, 2000);
+    return;
+  }
+  clearInterval(pauseTimer);
+  pauseTimer = null;
+  const paused = [...PAUSED];
+  PAUSED.clear();
+  RESUMING.clear();
+  for (const [node, kept] of paused) resumeStream(node, kept);
+}
+
+// Goes inside a dialog: the cameras of the dashboard behind it stop while it is open.
+class IntelbrasDvrPause extends HTMLElement {
+  setConfig() {
+    // Nothing to show, but not `hidden`: Home Assistant takes hidden cards out of the page.
+    this.style.display = "none";
+  }
+
+  connectedCallback() {
+    PAUSERS.add(this);
+    setTimeout(syncPause);
+  }
+
+  disconnectedCallback() {
+    PAUSERS.delete(this);
+    // Going from one dialog to another, or being moved, does not wake the cameras up.
+    setTimeout(syncPause, 400);
+  }
+
+  getCardSize() {
+    return 0;
+  }
+}
+
+if (!customElements.get("intelbras-dvr-pause")) {
+  customElements.define("intelbras-dvr-pause", IntelbrasDvrPause);
 }
 
 customElements.define("intelbras-dvr-card", IntelbrasDvrCard);
