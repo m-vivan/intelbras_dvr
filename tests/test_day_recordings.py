@@ -38,6 +38,9 @@ class FakeDvr:
         self.peak = 0
         self.max_active: int | None = None  # acima disso, 401
         self.deny_action: str | None = None
+        self.deny_times = 99  # quantas vezes recusar
+        self.photos = 0
+        self.photos_peak = 0
         self.days: dict[str, str] = {}
         self.sent: set[str] = set()
 
@@ -67,9 +70,19 @@ class FakeDvr:
     async def reply(self, target: str, headers: dict) -> tuple[int, str]:
         if "authorization" not in headers:
             return 401, ""
+        if "snapshot" in target:
+            self.photos += 1
+            self.photos_peak = max(self.photos_peak, self.photos)
+            await asyncio.sleep(0.02)
+            self.photos -= 1
+            if self.deny_action == "snapshot" and self.deny_times > 0:
+                self.deny_times -= 1
+                return 401, ""
+            return 200, "x" * 2000
         q = {k: v[0] for k, v in parse_qs(urlsplit(target).query).items()}
         action, obj = q["action"], q.get("object", "")
-        if action == self.deny_action:
+        if action == self.deny_action and self.deny_times > 0:
+            self.deny_times -= 1
             return 401, ""
         if action == "factory.create":
             if self.max_active is not None and self.active >= self.max_active:
@@ -185,7 +198,7 @@ async def test_401_avisa_pausa_e_nao_fica_guardado(dvr, browse, step):
         await browse("FILES|E|1|20260110")
     dvr.deny_action = None
     finds = dvr.finds
-    with pytest.raises(RecordingsError, match="pausadas"):
+    with pytest.raises(RecordingsError, match="recusou"):
         await dvr.client.day_recordings(1, PAST, 600)
     assert dvr.finds == finds  # nada foi enviado durante a pausa
     dvr.client._lockout_until = 0.0
@@ -200,3 +213,21 @@ async def test_cancelar_um_pedido_nao_trava_os_outros(dvr):
         await task
     recs = await asyncio.wait_for(dvr.client.day_recordings(1, PAST, 600), 5)
     assert len(recs) == 48
+
+
+async def test_401_solto_nao_pausa_as_consultas(dvr, monkeypatch):
+    monkeypatch.setattr("custom_components.intelbras_dvr.dvr.REFUSED_RETRY_SECONDS", 0.01)
+    dvr.deny_action, dvr.deny_times = "snapshot", 1
+    assert all(await asyncio.gather(*(dvr.client.snapshot(c) for c in (1, 2, 3, 4))))
+    assert dvr.photos_peak == 1
+    dvr.deny_action, dvr.deny_times = "factory.create", 1
+    assert await dvr.client.day_recordings(1, PAST, 600)
+
+
+async def test_401_repetido_pausa_e_diz_por_quanto_tempo(dvr, monkeypatch):
+    monkeypatch.setattr("custom_components.intelbras_dvr.dvr.REFUSED_RETRY_SECONDS", 0.01)
+    dvr.deny_action = "snapshot"
+    assert not any(await asyncio.gather(*(dvr.client.snapshot(c) for c in (1, 2, 3, 4))))
+    assert dvr.deny_times == 97
+    with pytest.raises(RecordingsError, match="em até 5 min"):
+        await dvr.client.day_recordings(1, PAST, 600)

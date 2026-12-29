@@ -19,6 +19,7 @@ from .const import (
     EVENTMANAGER_CGI,
     DEFAULT_RTSP_PORT,
     LOGIN_LOCKOUT_BACKOFF,
+    REFUSED_RETRY_SECONDS,
     MEDIAFILEFIND_CGI,
     RTSP_PLAYBACK_PATH,
     SNAPSHOT_CGI,
@@ -104,6 +105,8 @@ class IntelbrasClient:
         self._day_cache: dict[tuple[int, date], tuple[float, list[Recording]]] = {}
         # Uma consulta por vez (gravações ou pessoas): o DVR responde 401 a muitas juntas.
         self._query_lock = asyncio.Lock()
+        # O painel pede as fotos de todas as câmeras juntas; ao DVR vai uma por vez.
+        self._photo_lock = asyncio.Lock()
 
     @property
     def base(self) -> str:
@@ -187,6 +190,20 @@ class IntelbrasClient:
 
     async def snapshot(self, channel: int = 1, timeout: float = 12.0) -> Optional[bytes]:
         """Devolve bytes do JPEG, ou None."""
+        async with self._photo_lock:
+            return await self._snapshot(channel, timeout)
+
+    async def _get(self, cli: httpx.AsyncClient, url: str, **kwargs) -> httpx.Response:
+        """GET que confirma um 401 antes de quem chama pausar todas as consultas."""
+        resp = await cli.get(url, **kwargs)
+        if resp.status_code == 401:
+            await asyncio.sleep(REFUSED_RETRY_SECONDS)
+            # Autenticação nova: com a antiga o httpx tentaria a senha duas vezes.
+            auth = httpx.DigestAuth(self.username, self.password)
+            resp = await cli.get(url, auth=auth, **kwargs)
+        return resp
+
+    async def _snapshot(self, channel: int, timeout: float) -> Optional[bytes]:
         loop = asyncio.get_running_loop()
         if loop.time() < self._lockout_until:
             return None
@@ -197,7 +214,7 @@ class IntelbrasClient:
                 auth=httpx.DigestAuth(self.username, self.password),
                 verify=False,  # HTTP puro; evita carga bloqueante do bundle TLS no loop
             ) as cli:
-                resp = await cli.get(url)
+                resp = await self._get(cli, url)
             if resp.status_code == 200 and len(resp.content) >= 1000:
                 return resp.content
             if resp.status_code == 401:
@@ -245,7 +262,8 @@ class IntelbrasClient:
         loop = asyncio.get_running_loop()
         if loop.time() < self._lockout_until:
             # lista vazia aqui pareceria "sem gravações"
-            raise RecordingsError("consultas pausadas após 401")
+            minutes = max(1, round((self._lockout_until - loop.time()) / 60))
+            raise RecordingsError(f"o DVR recusou o acesso; nova tentativa em até {minutes} min")
         url = self.base + MEDIAFILEFIND_CGI
         recordings: list[Recording] = []
         async with httpx.AsyncClient(
@@ -253,7 +271,7 @@ class IntelbrasClient:
             auth=httpx.DigestAuth(self.username, self.password),
             verify=False,  # HTTP puro; evita carga bloqueante do bundle TLS no loop
         ) as cli:
-            resp = await cli.get(url, params={"action": "factory.create"})
+            resp = await self._get(cli, url, params={"action": "factory.create"})
             self._raise_on_401(resp, "factory.create")
             if resp.status_code != 200 or "=" not in resp.text:
                 raise RecordingsError(
@@ -265,7 +283,7 @@ class IntelbrasClient:
                 # httpx codificaria como "+", o que faz o DVR ignorar o filtro
                 start_q = urllib.parse.quote(start.strftime(_FIND_TIME_FMT), safe=":")
                 end_q = urllib.parse.quote(end.strftime(_FIND_TIME_FMT), safe=":")
-                resp = await cli.get(
+                resp = await self._get(cli, 
                     f"{url}?action=findFile&object={object_id}"
                     f"&condition.Channel={channel}"
                     f"&condition.StartTime={start_q}"
@@ -277,7 +295,7 @@ class IntelbrasClient:
                 if "OK" not in resp.text:
                     return []
                 while True:
-                    resp = await cli.get(
+                    resp = await self._get(cli, 
                         url,
                         params={
                             "action": "findNextFile",
@@ -305,7 +323,8 @@ class IntelbrasClient:
             return
         loop = asyncio.get_running_loop()
         self._lockout_until = loop.time() + LOGIN_LOCKOUT_BACKOFF
-        raise RecordingsError(f"401 no {step} (credencial ou banimento)")
+        _LOGGER.warning("DVR %s 401 no %s — pausando %ss", self.host, step, LOGIN_LOCKOUT_BACKOFF)
+        raise RecordingsError("o DVR recusou o acesso; nova tentativa em até 5 min")
 
     async def find_people(
         self, channels: Iterable[int], start: datetime, end: datetime

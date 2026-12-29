@@ -46,6 +46,7 @@ class FakeCamera:
         # Como a de verdade: uma reprodução por vez, e o que a derruba fica anotado.
         self.playing: set[object] = set()
         self.refused = 0
+        self.at_start = 0
         self.aborted = 0
         self.stalled = 0
         self.together = 0
@@ -138,7 +139,12 @@ class FakeCamera:
                     send(1441, {"Ret": 100, "OPFileQuery": page} if page else {"Ret": 109})
                 elif message == 1424:
                     what = asked["OPPlayBack"]
-                    if self.playing - {me} or time.monotonic() < self.stuck_until:
+                    # A de verdade recusa o primeiro segundo do arquivo.
+                    first = what["Parameter"]["FileName"].split("/")[-1][:8].replace(".", ":")
+                    if what["StartTime"].endswith(first):
+                        self.at_start += 1
+                        send(1425, {"Ret": 103})
+                    elif self.playing - {me} or time.monotonic() < self.stuck_until:
                         self.refused += 1
                         send(1425, {"Ret": 103})
                     else:

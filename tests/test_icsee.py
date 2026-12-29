@@ -78,7 +78,7 @@ def decodes(session) -> str:
 
 def kind_to_camera(fake) -> None:
     """O que derrubou a câmera de verdade não pode voltar a acontecer."""
-    assert (fake.aborted, fake.stalled, fake.together, fake.refused) == (0, 0, 1, 0)
+    assert (fake.aborted, fake.stalled, fake.together, fake.refused, fake.at_start) == (0, 0, 1, 0, 0)
 
 
 async def prepare(camera, start, seconds):
@@ -249,10 +249,10 @@ async def test_camera_presa_a_outra_reproducao(gops, monkeypatch):
     await finish(session)
     assert session.at == 7 * 3600 and fake.refused == 1
     await session.async_close()
-    monkeypatch.setattr(icsee, "BUSY_TRIES", 2)
+    monkeypatch.setattr(icsee, "OFFSETS", (1, 2))
     fake.stuck_until = time.monotonic() + 60
     session = await prepare(camera, datetime(2026, 1, 10, 7, 0, 0), 20)
-    with pytest.raises(PlaybackError, match="ocupada"):
+    with pytest.raises(PlaybackError, match="recusou"):
         await session.async_start()
 
 

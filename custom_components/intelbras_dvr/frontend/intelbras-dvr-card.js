@@ -10,6 +10,8 @@ const RATES = [1, 2, 4, 8];
 const RATES_ALL = [1, 2];
 // Nothing is converted for an iCSee camera, so the browser itself plays faster.
 const RATES_OWN = [1, 2, 4];
+// How often a list that failed is asked for again.
+const RETRY_LIST = 30000;
 const SMALL_WIDTH = 640;
 const HD_WIDTH = 1920;
 // A paused recording is dropped by the server after a while; past this it is asked for again.
@@ -899,6 +901,12 @@ class IntelbrasDvrCard extends HTMLElement {
     return h * 3600 + m * 60 + s;
   }
 
+  _haToday() {
+    return new Intl.DateTimeFormat("en-CA", {
+      timeZone: this._hass.config.time_zone, year: "numeric", month: "2-digit", day: "2-digit",
+    }).format(new Date());
+  }
+
   _isToday() {
     return !!this._rec.day && this._rec.day === this._rec.today;
   }
@@ -938,8 +946,12 @@ class IntelbrasDvrCard extends HTMLElement {
       });
       this._refreshed = Date.now();
     } catch (err) {
+      if (asked !== `${this._rec.channel}|${this._rec.day}`) return;
       this._rec.ranges = [];
       this._rec.error = this._t("browse_failed", { err: err.message || String(err) });
+      // Without the list the live picture still works, so it opens on today all the same.
+      if (this._rec.day == null) this._rec.day = this._rec.today = this._haToday();
+      this._refreshed = Date.now();
     }
     if (this._view !== "rec") return;
     // Another day opens on its first recording; today opens live, at the present.
@@ -1642,7 +1654,7 @@ class IntelbrasDvrCard extends HTMLElement {
     this._checkHd();
     const video = this._video();
     this._fitShape(video || this._livePicture());
-    if (this._isToday() && Date.now() - (this._refreshed || 0) > 120000) this._refreshRanges();
+    if (this._isToday() && Date.now() - (this._refreshed || 0) > (rec.error ? RETRY_LIST : 120000)) this._refreshRanges();
     if (video && rec.at != null) this._holdRate(video);
     if (this._seeking || rec.paused) return;
     if (video && rec.at != null) {
@@ -1711,6 +1723,10 @@ class IntelbrasDvrCard extends HTMLElement {
       if (asked !== `${this._rec.channel}|${this._rec.day}` || !this._parts) return;
       this._rec.ranges = answer.ranges;
       this._rec.today = answer.today;
+      if (this._rec.error) {
+        Object.assign(this._rec, { error: null, entry: answer.entry_id, channels: answer.channels });
+        this._parts.cell.badge.textContent = this._t("live");
+      }
       this._drawBlocks();
       this._loadPeople();
     } catch (_) { /* the next round tries again */ }
@@ -1831,7 +1847,7 @@ class IntelbrasDvrCard extends HTMLElement {
     cell.el.className = camera ? "player live" : "player";
     this._grid.classList.toggle("live", !!camera);
     cell.badge.hidden = !camera || this._all;
-    cell.badge.textContent = this._t("live");
+    cell.badge.textContent = rec.error ? `${this._t("live")} · ${rec.error}` : this._t("live");
     this._fitShape(null);
     const nodes = [];
     if (camera) {

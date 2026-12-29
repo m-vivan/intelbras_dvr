@@ -50,6 +50,8 @@ DATA_LISTENER = "listener"
 
 # Backoff por bloqueio (após 401)
 LOGIN_LOCKOUT_BACKOFF = 300  # 5 min
+# Um 401 solto acontece com o DVR ocupado: confirma uma vez, depois disto, antes de pausar.
+REFUSED_RETRY_SECONDS = 2
 
 # Códigos de evento suportados pelo eventManager (attach)
 # SmartMotionHuman / SmartMotionVehicle são o SMD (Smart Motion Detection) do
