@@ -1,10 +1,9 @@
-"""Media source: gravações do DVR via mediaFileFind + playback RTSP→HLS."""
+"""Media source: the DVR recordings, listed by mediaFileFind and played as HLS."""
 from __future__ import annotations
 
 import logging
 from datetime import datetime, time, timedelta
 
-from homeassistant.components.camera import DynamicStreamSettings
 from homeassistant.components.media_player import MediaClass, MediaType
 from homeassistant.components.media_source import (
     BrowseMediaSource,
@@ -13,22 +12,22 @@ from homeassistant.components.media_source import (
     PlayMedia,
     Unresolvable,
 )
-from homeassistant.components.stream import create_stream
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
 
 from .const import (
     CONF_CHANNELS,
-    CONF_RTSP_PORT,
     DEFAULT_CHANNELS,
-    DEFAULT_RTSP_PORT,
     DOMAIN,
     HLS_MIME,
     MEDIA_BROWSE_DAYS,
     MEDIA_SLICE_MINUTES,
+    RECORDINGS_TTL_PAST,
+    RECORDINGS_TTL_TODAY,
 )
-from .dvr import IntelbrasClient, RecordingsError
+from .dvr import IntelbrasClient
+from .playback import PlaybackError, async_open_session
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -44,7 +43,7 @@ async def async_get_media_source(hass: HomeAssistant) -> "IntelbrasMediaSource":
 class IntelbrasMediaSource(MediaSource):
     """Gravações do DVR: canais → dias → horas → trechos."""
 
-    name = "Intelbras DVR"
+    name = "DVR Selfhost"
 
     def __init__(self, hass: HomeAssistant) -> None:
         super().__init__(DOMAIN)
@@ -81,12 +80,11 @@ class IntelbrasMediaSource(MediaSource):
             end = datetime.strptime(end_s, _COMPACT_FMT)
         except ValueError as ex:
             raise Unresolvable(f"Intervalo inválido: {item.identifier}") from ex
-        rtsp_port = self._opt(entry, CONF_RTSP_PORT, DEFAULT_RTSP_PORT)
-        url = client.playback_rtsp_url(int(channel), start, end, rtsp_port)
-        stream = create_stream(self.hass, url, {}, DynamicStreamSettings())
-        stream.add_provider("hls", timeout=300)
-        stream_url = stream.endpoint_url("hls").replace("master_", "")
-        return PlayMedia(stream_url, HLS_MIME)
+        try:
+            session = await async_open_session(self.hass, client, int(channel), start, end)
+        except PlaybackError as ex:
+            raise Unresolvable(str(ex)) from ex
+        return PlayMedia(session.url, HLS_MIME)
 
     # ---------- navegação ----------
 
@@ -116,7 +114,7 @@ class IntelbrasMediaSource(MediaSource):
             identifier=None,
             media_class=MediaClass.DIRECTORY,
             media_content_type="",
-            title="Intelbras DVR",
+            title="DVR Selfhost",
             can_play=False,
             can_expand=True,
             children_media_class=MediaClass.DIRECTORY,
@@ -193,10 +191,10 @@ class IntelbrasMediaSource(MediaSource):
     async def _day_recordings(self, entry_id: str, channel: str, day_s: str):
         _, client = self._client(entry_id)
         day = datetime.strptime(day_s, _DAY_FMT).date()
-        start = datetime.combine(day, time.min)
-        end = datetime.combine(day, time.max.replace(microsecond=0))
+        ended = day < dt_util.now().date()
+        max_age = RECORDINGS_TTL_PAST if ended else RECORDINGS_TTL_TODAY
         try:
-            recordings = await client.find_recordings(int(channel), start, end)
+            recordings = await client.day_recordings(int(channel), day, max_age)
         except Exception as ex:  # noqa: BLE001
             _LOGGER.warning("Listagem de gravações falhou: %s", ex)
             raise Unresolvable("DVR indisponível") from ex

@@ -13,15 +13,27 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_HOST, CONF_PASSWORD, CONF_USERNAME
 from homeassistant.core import HomeAssistant
 
-from .const import DATA_COORDINATOR, DATA_MAC, DOMAIN
+from .const import (
+    CONF_HTTP_PORT,
+    CONF_RTSP_PORT,
+    DATA_COORDINATOR,
+    DATA_MAC,
+    DEFAULT_HTTP_PORT,
+    DEFAULT_RTSP_PORT,
+    DOMAIN,
+)
 from .dvr import IntelbrasClient, discover_mac
 
 _LOGGER = logging.getLogger(__name__)
 
 _HA_FIX_OVERRIDES = "/config/ha_fix_overrides.json"
 _LAST_RESULT_FILE = "/config/dvr_last_result.txt"
-_IP_RE = re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}\b")
-_EMBEDDED_AUTH_RE = re.compile(r"://[^@/]+@")
+_URL_KEYS = ("still_image_url", "stream_source")
+_SCHEME_PORTS = {"http": 80, "https": 443, "rtsp": 554}
+_URL_RE = re.compile(
+    r"(?P<scheme>\w+)://(?:[^/?#]*@)?(?P<host>[^/?#:@]+)(?::(?P<port>\d+))?(?=[/?#]|$)"
+)
+_EMBEDDED_AUTH_RE = re.compile(r"://[^/?#]*@")
 
 
 @dataclass
@@ -66,47 +78,72 @@ def _write_mac_override(mac: str) -> None:
         _LOGGER.warning("Não foi possível gravar override MAC em %s: %s", path, err)
 
 
-def _normalize_url(url: str, host: str) -> str:
-    cleaned = _EMBEDDED_AUTH_RE.sub("://", url)
-    return _IP_RE.sub(host, cleaned)
+def _dvr_ports(entry: ConfigEntry | None) -> set[int]:
+    config = {**entry.data, **entry.options} if entry else {}
+    return {
+        config.get(CONF_RTSP_PORT, DEFAULT_RTSP_PORT),
+        config.get(CONF_HTTP_PORT, DEFAULT_HTTP_PORT),
+    }
+
+
+def _repoint_url(url: str, hosts: set[str], ports: set[int], host: str) -> str | None:
+    """The URL on the DVR's current address, or None when it is another device's."""
+    match = _URL_RE.match(url)
+    if match is None or match["host"].lower() not in hosts:
+        return None
+    if int(match["port"] or _SCHEME_PORTS.get(match["scheme"].lower(), 0)) not in ports:
+        return None
+    return url[: match.start("host")] + host + url[match.end("host") :]
 
 
 def _patch_generic_cameras(
-    hass: HomeAssistant, host: str, username: str, password: str
-) -> int:
-    updated = 0
+    hass: HomeAssistant,
+    hosts: set[str],
+    ports: set[int],
+    host: str,
+    username: str,
+    password: str,
+) -> list[str]:
+    updated: list[str] = []
     for entry in hass.config_entries.async_entries("generic"):
         options = dict(entry.options)
-        blob = " ".join(str(v) for v in options.values())
-        if "snapshot.cgi" not in blob and "rtsp://" not in blob:
+        urls = {key: str(options[key]) for key in _URL_KEYS if options.get(key)}
+        repointed = {
+            key: new
+            for key, url in urls.items()
+            if (new := _repoint_url(url, hosts, ports, host))
+        }
+        if not repointed:
             continue
-
-        new_options = dict(options)
-        changed = False
-        for key in ("still_image_url", "stream_source"):
-            value = options.get(key)
-            if not value:
-                continue
-            normalized = _normalize_url(str(value), host)
-            if normalized != value:
-                new_options[key] = normalized
-                changed = True
-
-        if options.get(CONF_USERNAME) != username:
-            new_options[CONF_USERNAME] = username
-            changed = True
-        if options.get(CONF_PASSWORD) != password:
-            new_options[CONF_PASSWORD] = password
-            changed = True
-
-        if not changed:
+        # A camera has one login for both URLs: the DVR's must not reach another device.
+        if len(repointed) == len(urls):
+            repointed = {k: _EMBEDDED_AUTH_RE.sub("://", v, 1) for k, v in repointed.items()}
+            repointed |= {CONF_USERNAME: username, CONF_PASSWORD: password}
+        new_options = {**options, **repointed}
+        if new_options == options:
             continue
-
         hass.config_entries.async_update_entry(entry, options=new_options)
-        if entry.disabled_by:
-            hass.config_entries.async_update_entry(entry, disabled_by=None)
-        updated += 1
+        _LOGGER.info("Generic camera %s updated to the DVR at %s", entry.title, host)
+        updated.append(entry.entry_id)
     return updated
+
+
+async def async_sync_generic_cameras(
+    hass: HomeAssistant,
+    entry: ConfigEntry | None,
+    host: str,
+    username: str,
+    password: str,
+    previous_host: str | None = None,
+) -> int:
+    """Point the DVR's generic cameras at its current host and reload the changed ones."""
+    hosts = {known.lower() for known in (host, previous_host) if known}
+    updated = _patch_generic_cameras(
+        hass, hosts, _dvr_ports(entry), host, username, password
+    )
+    for entry_id in updated:
+        hass.async_create_task(hass.config_entries.async_reload(entry_id))
+    return len(updated)
 
 
 async def apply_credentials(
@@ -128,7 +165,14 @@ async def apply_credentials(
     if mac:
         await hass.async_add_executor_job(_write_mac_override, mac)
 
-    generic_updated = _patch_generic_cameras(hass, host, username, password)
+    generic_updated = await async_sync_generic_cameras(
+        hass,
+        entry,
+        host,
+        username,
+        password,
+        previous_host=entry.data[CONF_HOST] if entry else None,
+    )
     integration_updated = False
 
     if entry is not None:
@@ -179,5 +223,5 @@ async def apply_credentials(
         mac=mac,
         generic_updated=generic_updated,
         integration_updated=integration_updated,
-        needs_restart=generic_updated > 0,
+        needs_restart=False,
     )

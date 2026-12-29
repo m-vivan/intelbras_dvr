@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="DVR Selfhost">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#312E81"/>
+      <stop offset="1" stop-color="#0EA5E9"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
+  <g fill="#A5F3FC">
+    <rect x="40" y="214" width="46" height="26" rx="13"/>
+    <rect x="40" y="286" width="46" height="26" rx="13"/>
+    <rect x="426" y="214" width="46" height="26" rx="13"/>
+    <rect x="426" y="286" width="46" height="26" rx="13"/>
+    <rect x="243" y="40" width="26" height="46" rx="13"/>
+  </g>
+  <path d="M256 70 L428 208v180a28 28 0 0 1-28 28H112a28 28 0 0 1-28-28V208Z" fill="#FFFFFF"/>
+  <path d="M150 196v104" stroke="#312E81" stroke-width="24" stroke-linecap="round"/>
+  <path d="M150 262h52" stroke="#312E81" stroke-width="24" stroke-linecap="round"/>
+  <g transform="rotate(14 262 246)">
+    <rect x="186" y="196" width="150" height="84" rx="24" fill="#312E81"/>
+    <rect x="322" y="208" width="46" height="60" rx="16" fill="#312E81"/>
+    <circle cx="344" cy="238" r="17" fill="#A5F3FC"/>
+  </g>
+  <rect x="124" y="352" width="264" height="26" rx="13" fill="#C7D2FE"/>
+  <rect x="124" y="352" width="96" height="26" rx="13" fill="#312E81"/>
+  <rect x="262" y="352" width="60" height="26" rx="13" fill="#F59E0B"/>
+</svg>

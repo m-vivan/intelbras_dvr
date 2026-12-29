@@ -1,119 +1,155 @@
-# Intelbras DVR
-
 <p align="center">
-  <img src="custom_components/intelbras_dvr/brand/logo.png" alt="Intelbras DVR" width="320"/>
+  <img src="custom_components/intelbras_dvr/brand/logo.png" width="128" alt="">
 </p>
 
-[🇧🇷 Português](README.pt-BR.md)
+<h1 align="center">DVR Selfhost</h1>
 
-> ⚠️ **Disclaimer**: Intelbras® and Dahua® are registered trademarks of their
-> respective owners. This is an unofficial community integration with no
-> affiliation, endorsement or support from Intelbras S.A. or Dahua Technology.
+<p align="center">
+  Your Intelbras and Dahua DVR in Home Assistant: live channels, recordings in<br>
+  the Media panel, and an address that fixes itself when DHCP moves it.
+</p>
 
-> Fork of [Constantini21/intelbras_dvr](https://github.com/Constantini21/intelbras_dvr),
+> Fork of [constantini-ha/dvr-selfhost](https://github.com/constantini-ha/dvr-selfhost),
 > where most of this code comes from. Original MIT license preserved.
 
-Custom Home Assistant integration for **Intelbras / Dahua** DVRs, featuring:
+<p align="center">
+  <a href="https://github.com/constantini-ha/dvr-selfhost/releases"><img src="https://img.shields.io/github/v/release/constantini-ha/dvr-selfhost?style=flat-square&color=41BDF5" alt="release"></a>
+  <img src="https://img.shields.io/badge/Home_Assistant-2024.1+-41BDF5?style=flat-square" alt="Home Assistant">
+  <img src="https://img.shields.io/badge/license-MIT-green?style=flat-square" alt="MIT">
+</p>
 
-- 🎥 Cameras via HTTP snapshot (digest auth) + RTSP stream — one entity per channel.
-- 🔧 In-UI reauthentication: `intelbras_dvr.apply_credentials` service to update
-  host / username / password without recreating the integration.
-- 🌐 **MAC-based IP tracking**: if DHCP gives the DVR a new IP (after a power
-  outage or router reboot), the integration detects the original MAC and
-  updates the host automatically — no manual intervention.
-- 📋 `last_apply_result` sensor reporting the outcome of the latest
-  (re)authentication or auto-tracking event.
-- 🕒 **Recordings in the Media Browser** (v0.2.0): browse channel → day →
-  segment and watch DVR footage in the browser/app via RTSP playback
-  converted to HLS by Home Assistant.
+<p align="center">
+  <b>English</b> · <a href="README.pt-BR.md">Português</a> · <a href="README.es.md">Español</a>
+</p>
 
-Inspired by the `generic_camera` pattern but tailored for Intelbras/Dahua DVRs,
-including the classic login-lockout problem after several failed login
-attempts (the integration applies a local back-off on repeated 401s).
+> **Unofficial.** Intelbras® and Dahua® are registered trademarks of their owners.
+> This is a community integration with no affiliation with, endorsement by, or
+> support from Intelbras S.A. or Dahua Technology.
 
-## Recordings (Media Browser)
+---
 
-Since v0.2.0 the DVR recordings show up in Home Assistant's **Media** panel:
-**Media → Intelbras DVR → channel → day → segment**. Listing uses the DVR's
-`mediaFileFind.cgi` API; playback uses the RTSP playback URL (`/cam/playback`)
-converted to HLS by the `stream` component — no `.dav` downloads involved.
+## What you get
 
-Notes:
+```
+  DVR ──┬── live      one camera entity per channel
+        │             HTTP snapshot (digest) + RTSP stream
+        │
+        ├── recordings  Media → DVR Selfhost → channel → day → segment
+        │               RTSP playback, turned into HLS by Home Assistant
+        │
+        └── itself      tracked by MAC, so a new IP is followed on its own
+```
 
-- The browse window covers the last 7 days (continuous recording usually shows
-  up as 30-minute blocks).
-- Entry-level DVRs limit concurrent playback sessions (1–2). If a video does
-  not start, close other players and retry.
-- H.265/HEVC recordings play fine on Safari/Chrome/Edge; Firefox has weak HEVC
-  support (same limitation as live view).
-- For a dashboard card, the
-  [advanced-camera-card](https://github.com/dermotduffy/advanced-camera-card)
-  supports `folders:` pointing at `media-source://intelbras_dvr`.
+## The Cameras page and the card
+
+The integration adds a **Cameras** entry to the sidebar. It opens on one camera,
+live, with the day's timeline under it; **Grid** shows every channel at once and
+a tap on any of them opens that camera. Admins also get the credentials form and
+an **Add to dashboard** button there.
+
+The **SD/HD** button in the camera view switches live pictures to the DVR's main
+stream and converts recordings at 1080 lines instead of 540, at any speed. The DVR
+often sends it as H.265 at half width (1080N), so Home Assistant converts it to
+H.264 at 1080 lines, the same shape as SD, which every browser plays. A camera always opens
+in SD: the live conversion runs only after a tap on HD, uses about three quarters of
+one processor core, and stops as soon as nobody watches (back to SD or the grid,
+the app closed or sent to the background).
+
+Pinch a camera to zoom in (up to 4x), drag to look around and double tap to go
+back; with a mouse, ctrl + wheel, drag and double click.
+
+The same view is a dashboard card. Pick **DVR Selfhost cameras** in the card
+picker, or write it by hand:
+
+```yaml
+type: custom:intelbras-dvr-card
+columns: 2            # optional
+default_view: grid    # optional: grid (default) or timeline
+title: Cameras        # optional
+entities:             # optional, default is every DVR channel
+  - camera.dvr_canal_1
+```
+
+The timeline works like the DVR's own app: drag the strip under the needle to go
+back or forward and let go to watch from that moment. The recorded stretches are
+painted on it. Change the scale (10 min, 1 h, 6 h, 24 h), pause, jump a minute,
+pick another day, and press **Live** to return to the present. A recording can
+run at 2x, 4x or 8x.
+
+When a person passed is marked on the timeline too, and the two person buttons
+jump to the visit before or after. The DVR finds the people by itself and Home
+Assistant only asks it for the times, so this costs the Home Assistant machine
+nothing. It works for the cameras that have smart detection of people turned on
+in the DVR (Artificial intelligence, Smart detection), on the days recorded with it on.
+
+Recordings are converted to H.264 by Home Assistant while you watch, so they
+play in every browser and on the iPhone. That uses the processor of the machine
+running Home Assistant for as long as a recording is playing.
+
+No other card library is needed. The page and the card speak English,
+Portuguese and Spanish, following Home Assistant.
 
 ## Installation
 
-### Via HACS (recommended)
-1. HACS → menu (⋮) → **Custom repositories**.
-2. URL: `https://github.com/m-vivan/intelbras_dvr` (category *Integration*).
-3. Install **Intelbras DVR** and restart Home Assistant.
-4. Settings → Devices & Services → **Add Integration** → "Intelbras DVR".
+1. **HACS** (or Marketplace from 2026.11) → ⋮ → **Custom repositories**
+2. URL `https://github.com/m-vivan/intelbras_dvr`, category *Integration*
+3. Install, restart, then **Settings → Devices & services → Add integration → DVR Selfhost**
 
-### Manual
-Copy `custom_components/intelbras_dvr/` into
-`<config>/custom_components/intelbras_dvr/` and restart Home Assistant.
+Manually: copy `custom_components/intelbras_dvr/` into your `config/custom_components/`.
 
-## Configuration (config flow)
+## Adding the DVR
 
-| Field | Default | Description |
-|-------|---------|-------------|
-| `host` | — | DVR IP address (e.g. `172.16.0.12`) |
-| `username` | `admin` | DVR username |
+| Field | Default | What it is |
+| --- | --- | --- |
+| `host` | — | the DVR's IP, for example `172.16.0.12` |
+| `username` | `admin` | DVR user |
 | `password` | — | DVR password |
-| `channels` | `4` | Number of channels to create |
+| `channels` | `4` | how many camera entities to create |
 | `rtsp_port` | `554` | RTSP port |
-| `track_by_mac` | `true` | Enable automatic IP tracking by MAC |
-| `scan_interval` | `300` | Tracking interval in seconds |
+| `track_by_mac` | `true` | follow the DVR when its IP changes |
+| `scan_interval` | `300` | how often to check, in seconds |
 
-On submit, the integration calls
-`GET http://<host>/cgi-bin/snapshot.cgi?channel=1` with digest auth. On HTTP
-200 it creates `N` camera entities.
+Submitting calls `snapshot.cgi?channel=1` with digest auth; on HTTP 200 the
+channels are created.
 
-## Service `intelbras_dvr.apply_credentials`
+## When the IP changes
+
+Nothing to do. Every tick the integration reads the local ARP table, learns the
+DVR's MAC the first time, and from then on looks the device up by that MAC —
+which survives a lease change, unlike the address. When it moves, the entry is
+updated, the integration reloads, and every `generic` camera entry pointing at
+the old address is repointed at the new one. Cameras of other devices are left
+alone.
+
+This needs Home Assistant on the same L2 as the DVR, with `network_mode: host`
+or on bare metal. A bridged container cannot see the host's ARP table.
+
+## Changing credentials
 
 ```yaml
-service: intelbras_dvr.apply_credentials
+action: intelbras_dvr.apply_credentials
 data:
-  entry_id: <config_entry_id>   # optional if there is only one installation
+  entry_id: <config_entry_id>   # optional when there is only one DVR
   host: 172.16.0.12
   username: admin
   password: new-password
 ```
 
-Validates the new credentials against the DVR, updates the config entry, and
-reloads the integration in-place (no Home Assistant restart needed).
+Validates against the DVR, updates the entry and reloads in place — no restart.
+The `last_apply_result` sensor reports what happened: `OK:`, `FAIL:` or `AUTO:`.
 
-## MAC-based IP auto-tracking
+## What to expect
 
-When enabled:
-- Every `scan_interval` (default 300 s) the integration reads the local ARP
-  table (`ip neigh`) and finds the MAC associated with the current IP.
-- On later cycles, if the MAC's IP changes, the config entry is updated and
-  the integration is reloaded automatically.
-- Works **only** when Home Assistant runs in `network_mode: host` (or on bare
-  metal). Bridged containers can't see the host's ARP table.
-
-## `last_apply_result` sensor
-
-Surfaces the latest service call or auto-tracking outcome
-(`OK: ...`, `FAIL: ...`, or `AUTO: ...`).
-
-## Known limitations
-
-- Intelbras/Dahua DVRs lock out the client IP for ~30 min after 3–5 failed
-  login attempts. The integration detects HTTP 401 and pauses stream retries
-  for 5 min to avoid making the ban worse.
-- MAC discovery only works when Home Assistant is on the same L2 as the DVR.
+- **Lockout.** These DVRs block the client IP for around 30 minutes after 3 to 5
+  failed logins. The integration notices HTTP 401 and pauses stream retries for
+  5 minutes rather than making the ban worse.
+- **Playback sessions.** Entry-level units allow one or two at a time. If a video
+  will not start, close the others.
+- **HEVC.** The live main stream may be H.265, which Firefox plays poorly; the
+  substream, used by default, is H.264. Recordings are converted, so the codec
+  on disk does not matter.
+- **Browse window.** The last 7 days, usually in 30-minute blocks.
 
 ## License
 
-MIT — see [LICENSE](LICENSE) if present, otherwise use freely with attribution.
+[MIT](LICENSE).

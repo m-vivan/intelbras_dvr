@@ -26,6 +26,7 @@ from .const import (
 from .coordinator import IntelbrasCoordinator
 from .dvr import IntelbrasClient
 from .event_listener import IntelbrasEventListener
+from .frontend import async_setup_frontend
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -71,7 +72,7 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
             persistent_notification.async_create(
                 hass,
                 outcome.message,
-                title="DVR Intelbras",
+                title="DVR Selfhost",
                 notification_id="intelbras_dvr_apply",
             )
             raise HomeAssistantError(f"Login falhou: {outcome.message}")
@@ -79,16 +80,14 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
         persistent_notification.async_create(
             hass,
             outcome.message
-            + (" — reiniciando HA..." if outcome.needs_restart else ""),
-            title="DVR Intelbras",
+            + (" — câmeras recarregadas" if outcome.generic_updated else ""),
+            title="DVR Selfhost",
             notification_id="intelbras_dvr_apply",
         )
 
         if entry is not None:
             await hass.config_entries.async_reload(entry.entry_id)
 
-        if outcome.needs_restart:
-            await hass.services.async_call("homeassistant", "restart")
 
     hass.services.async_register(DOMAIN, SERVICE_APPLY, _apply, schema=APPLY_SCHEMA)
     return True
@@ -106,6 +105,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     )
     coordinator = IntelbrasCoordinator(hass, entry, client)
     await coordinator.async_config_entry_first_refresh()
+
+    await async_setup_frontend(hass)
 
     hass.data[DOMAIN].setdefault(entry.entry_id, {})
     hass.data[DOMAIN][entry.entry_id][DATA_COORDINATOR] = coordinator

@@ -2,7 +2,7 @@
   "config": {
     "step": {
       "user": {
-        "title": "Intelbras DVR",
+        "title": "DVR Selfhost",
         "description": "Informe os dados do DVR. As credenciais são validadas via snapshot.",
         "data": {
           "host": "IP",

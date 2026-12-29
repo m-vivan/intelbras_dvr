@@ -16,7 +16,8 @@ CONF_EVENT_AUTO_OFF = "event_auto_off"
 DEFAULT_USERNAME = "admin"
 DEFAULT_CHANNELS = 4
 DEFAULT_RTSP_PORT = 554
-DEFAULT_RTSP_SUBTYPE = 0  # 0 = stream principal, 1 = substream
+# The substream is H.264, which every browser plays; the main one is often H.265.
+DEFAULT_RTSP_SUBTYPE = 1
 DEFAULT_HTTP_PORT = 80
 DEFAULT_SCAN_INTERVAL = 300  # segundos
 DEFAULT_EVENT_CODES = ["VideoMotion"]
@@ -27,12 +28,19 @@ SNAPSHOT_CGI = "/cgi-bin/snapshot.cgi?channel={channel}"
 MEDIAFILEFIND_CGI = "/cgi-bin/mediaFileFind.cgi"
 RTSP_PATH = "/cam/realmonitor?channel={channel}&subtype={subtype}"
 EVENTMANAGER_CGI = "/cgi-bin/eventManager.cgi?action=attach&codes=[{codes}]"
+# The main stream: full resolution, often H.265 and 1080N (half width).
+MAIN_SUBTYPE = 0
 RTSP_PLAYBACK_PATH = "/cam/playback?channel={channel}&starttime={start}&endtime={end}"
 
 # Media browser de gravações
 MEDIA_BROWSE_DAYS = 7  # dias listados por canal
 MEDIA_SLICE_MINUTES = 5  # granularidade dos trechos dentro de uma hora
 HLS_MIME = "application/x-mpegURL"
+
+# Validade (s) da listagem de um dia em memória. O dia atual ainda está sendo
+# gravado, então vale pouco; dias encerrados mudam só quando o disco recicla.
+RECORDINGS_TTL_TODAY = 60
+RECORDINGS_TTL_PAST = 600
 
 # Estado armazenado em hass.data[DOMAIN][entry_id]
 DATA_COORDINATOR = "coordinator"

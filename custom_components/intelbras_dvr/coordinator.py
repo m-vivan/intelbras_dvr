@@ -6,7 +6,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import CONF_HOST
+from homeassistant.const import CONF_HOST, CONF_PASSWORD, CONF_USERNAME
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 
@@ -18,6 +18,7 @@ from .const import (
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
 )
+from .apply_helper import async_sync_generic_cameras
 from .dvr import IntelbrasClient, discover_mac, find_ip_by_mac
 
 _LOGGER = logging.getLogger(__name__)
@@ -64,7 +65,7 @@ class IntelbrasCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     async def _async_update_data(self) -> dict[str, Any]:
         """Tick: tenta descobrir/seguir MAC e ajustar host se mudou."""
-        host = self.entry.data[CONF_HOST]
+        host = previous_host = self.entry.data[CONF_HOST]
         data: dict[str, Any] = self.data.copy() if self.data else {}
 
         # Aprende MAC se ainda nao tem
@@ -102,6 +103,20 @@ class IntelbrasCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     self.hass.config_entries.async_reload(self.entry.entry_id)
                 )
                 data[CONF_HOST] = new_ip
+                host = new_ip
+
+        synced = await async_sync_generic_cameras(
+            self.hass,
+            self.entry,
+            host,
+            self.entry.data[CONF_USERNAME],
+            self.entry.data[CONF_PASSWORD],
+            previous_host=previous_host,
+        )
+        if synced:
+            self.set_last_result(
+                f"AUTO-SYNC: {synced} câmeras generic apontadas para {host}"
+            )
 
         data[DATA_LAST_RESULT] = self._last_result
         data[DATA_MAC] = self._mac
