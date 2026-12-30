@@ -155,6 +155,40 @@ async def test_queda_no_meio_retoma(gops, monkeypatch):
     await fake.stop()
 
 
+async def test_usa_a_sessao_da_integracao_oficial(gops):
+    """Com a integração da TP-Link na câmera, não abre sessão própria, nem quando ela falha."""
+    from types import SimpleNamespace
+
+    camera, fake = await pair(gops)
+    session = tapo.Control("127.0.0.1", "segredo", camera.control_port)
+    fails = []
+
+    async def query(request):
+        if fails:
+            raise RuntimeError("fora do ar")
+        (asked,) = request["multipleRequest"]["requests"]
+        result = await session.call(asked["method"], asked["params"])
+        return {"multipleRequest": {"responses": [{"error_code": 0, "result": result}]}}
+
+    device = SimpleNamespace(host="127.0.0.1", protocol=SimpleNamespace(query=query))
+    entry = SimpleNamespace(runtime_data=SimpleNamespace(parent_coordinator=SimpleNamespace(device=device)))
+    hass = SimpleNamespace(config_entries=SimpleNamespace(async_loaded_entries=lambda domain: [entry]))
+    assert tapo.official_query(hass, "10.0.0.1") is None
+    camera.official = lambda: tapo.official_query(hass, "127.0.0.1")
+    playing = await prepare(camera, at(9), 30)
+    await playing.async_start()
+    await finish(playing)
+    assert probe(playing)[0] == 30 * 15
+    assert fake.logins == 1 and camera._control._stok is None
+    await playing.async_close()
+    fails.append(1)
+    camera._days.clear()
+    with pytest.raises(icsee.IcseeError, match="TP-Link"):
+        await camera.day(DAY, TODAY)
+    assert fake.logins == 1 and camera._control._stok is None
+    await fake.stop()
+
+
 async def test_usuario_vencido_ao_tocar(gops, monkeypatch):
     monkeypatch.setattr(icsee, "RETRY_SECONDS", 0.1)
     camera, fake = await pair(gops)

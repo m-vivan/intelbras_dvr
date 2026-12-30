@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+from functools import partial
 
 import voluptuous as vol
 
@@ -31,7 +32,7 @@ from .coordinator import IntelbrasCoordinator
 from .dvr import IntelbrasClient
 from .event_listener import IntelbrasEventListener
 from .frontend import async_setup_frontend
-from .tapo import TapoCamera
+from .tapo import TapoCamera, official_query
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -106,7 +107,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         # Nada é pedido à câmera aqui: ela só é procurada quando alguém abre a linha do tempo.
         await async_setup_frontend(hass)
         hass.data.setdefault(TAPO_CAMERAS, {})[entry.data[CONF_CAMERA]] = TapoCamera(
-            entry.data[CONF_HOST], entry.data[CONF_PASSWORD]
+            entry.data[CONF_HOST],
+            entry.data[CONF_PASSWORD],
+            official=partial(official_query, hass, entry.data[CONF_HOST]),
         )
         entry.async_on_unload(entry.add_update_listener(_update_listener))
         return True

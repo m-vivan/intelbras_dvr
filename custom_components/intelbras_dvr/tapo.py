@@ -19,6 +19,7 @@ import os
 import re
 import ssl
 import time as clock
+from collections.abc import Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
@@ -102,6 +103,20 @@ def _context() -> ssl.SSLContext:
     return context
 
 
+def official_query(hass, host: str):
+    """O `query` da integração oficial da TP-Link para esta câmera, se ela estiver carregada.
+
+    A câmera só mantém uma sessão de comandos: entrar por conta própria derruba a da
+    integração oficial, que derruba a nossa ao voltar. O pedido entra na fila dela.
+    """
+    for entry in hass.config_entries.async_loaded_entries("tplink"):
+        coordinator = getattr(getattr(entry, "runtime_data", None), "parent_coordinator", None)
+        device = getattr(coordinator, "device", None)
+        if getattr(device, "host", None) == host:
+            return getattr(getattr(device, "protocol", None), "query", None)
+    return None
+
+
 class Control:
     """A conversa de comandos: entra uma vez e reaproveita a sessão."""
 
@@ -154,6 +169,9 @@ class Control:
         result = reply.get("result") or {}
         if "stok" not in result or "start_seq" not in result or result.get("user_group", "root") != "root":
             self._check_lockout(result.get("data") or {})
+            if reply.get("error_code") in EXPIRED:
+                # Outro aparelho entrou entre os dois passos; não é a senha.
+                raise TapoError("a câmera estava ocupada com outro acesso; tente de novo")
             raise TapoLoginError(f"a câmera recusou o acesso (código {reply.get('error_code')})")
         base = _hex("sha256", mine + secret + nonce)
         key, start = (
@@ -202,14 +220,19 @@ class Control:
                 if reply.get("error_code", 0) not in EXPIRED or last:
                     break
                 self._stok = None
-        code = reply.get("error_code", 0)
-        answers = (reply.get("result") or {}).get("responses") or []
-        if code or not answers:
+        if code := reply.get("error_code", 0):
             raise TapoError(f"a câmera recusou o comando (código {code})")
-        answer = answers[0]
-        if answer.get("error_code"):
-            return {"error_code": answer["error_code"]}
-        return answer.get("result") or {}
+        return _answer(reply.get("result"))
+
+
+def _answer(result: dict | None) -> dict:
+    """O resultado do único comando pedido, ou o `error_code` dele."""
+    answers = (result or {}).get("responses") or []
+    if not answers:
+        raise TapoError("a câmera não respondeu ao comando")
+    if code := answers[0].get("error_code"):
+        return {"error_code": code}
+    return answers[0].get("result") or {}
 
 
 @dataclass
@@ -421,6 +444,8 @@ class TapoCamera:
     password: str = field(repr=False)
     control_port: int = CONTROL_PORT
     media_port: int = MEDIA_PORT
+    # Devolve o `query` da integração oficial, quando há uma nesta câmera.
+    official: Callable[[], Callable | None] | None = field(default=None, repr=False)
     channel: int = 0
     blocked_until: float = 0
     resting_until: float = 0
@@ -468,6 +493,16 @@ class TapoCamera:
         return TapoPlayback(hass, self, start, end, recordings)
 
     async def _call(self, method: str, params: dict) -> dict:
+        if query := self.official and self.official():
+            request = {"multipleRequest": {"requests": [{"method": method, "params": params}]}}
+            try:
+                async with asyncio.timeout(2 * TIMEOUT):
+                    reply = await query(request)
+            except Exception as err:  # noqa: BLE001 - os erros são do python-kasa, que não é dependência
+                # Sem tentar por conta própria: duas sessões brigariam pela câmera.
+                _LOGGER.debug("%s: %s pela integração oficial: %r", self.host, method, err)
+                raise TapoError("a câmera não respondeu à integração da TP-Link; tente de novo") from err
+            return _answer(reply.get("multipleRequest"))
         self.check_blocked()
         try:
             return await self._control.call(method, params)
