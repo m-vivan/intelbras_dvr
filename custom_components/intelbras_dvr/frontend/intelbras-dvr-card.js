@@ -235,6 +235,20 @@ const STYLE = `
   .golive::before { content:""; width:7px; height:7px; border-radius:50%; background:currentColor;
     opacity:.6 }
   .golive.on::before { background:#ff4d4d; opacity:1 }
+  /* Small phones: the transport alone is wider than the card. */
+  @container (max-width: 399px) {
+    .transport { gap:4px; padding-left:8px; padding-right:8px }
+    .transport .pill { padding:0 10px }
+  }
+  /* The shared row of the wide layout needs about 780px: below that it closes its gaps to fit. */
+  @container (min-width: 700px) and (max-width: 799px) {
+    .rec > .nav { gap:2px; padding-left:8px }
+    .rec > .nav input { flex-basis:136px; padding:0 8px }
+    .rec > .when > .round:first-child { margin-left:0 }
+    .rec > .when > .round { width:40px }
+    .rec > .transport { gap:4px; padding-left:4px; padding-right:8px }
+    .rec > .nav .pill, .rec > .transport .pill { padding:0 9px }
+  }
   /* Only where a pointer can hover: a touch screen keeps :hover on the last button tapped. */
   @media (hover:hover) {
     .bar button:not(.on):hover { background:var(--secondary-background-color) }
