@@ -87,6 +87,9 @@ entities:             # opcional, o padrão são todos os canais do DVR
   - camera.dvr_canal_1
 ```
 
+O botão de som aparece na câmera aberta quando a imagem traz áudio; toda câmera abre
+muda. As gravações do DVR são convertidas sem som.
+
 A linha do tempo funciona como no aplicativo do próprio DVR: arraste a régua
 sob o ponteiro para voltar ou avançar e solte para assistir daquele momento. Os
 trechos gravados aparecem pintados nela. Mude a escala (10 min, 1 h, 6 h, 24 h),

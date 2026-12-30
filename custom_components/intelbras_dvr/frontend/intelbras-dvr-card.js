@@ -120,7 +120,7 @@ const STYLE = `
   .bare .rec.single .grid { --chrome:437px }
   .rec .grid.live { --aspect:1.5 }
   /* Wide: the date and the transport share one row and the time sits on the timeline. */
-  @container (min-width: 700px) {
+  @container (min-width: 590px) {
     .rec { display:grid; grid-template-columns:auto auto auto minmax(0, 1fr);
       grid-template-rows:minmax(0, 1fr) auto auto auto;
       grid-template-areas:"top top top top" "chips chips chips chips" "line line line line" "nav before after ctl" }
@@ -253,6 +253,20 @@ const STYLE = `
     .rec > .when > .round { width:40px }
     .rec > .transport { gap:4px; padding-left:4px; padding-right:8px }
     .rec > .nav .pill, .rec > .transport .pill { padding:0 9px }
+  }
+  /* An upright picture leaves about 600px: the same row, with everything a size smaller. */
+  @container (min-width: 590px) and (max-width: 699px) {
+    .rec > .nav { gap:0; padding-left:4px }
+    .rec > .nav .gap { flex-basis:2px }
+    .rec > .nav input { flex:0 0 114px; padding:0 4px 0 8px; font-size:13px }
+    .rec > .nav input::-webkit-calendar-picker-indicator { margin:0; padding:0; width:14px }
+    .rec > .nav .round { width:28px }
+    .rec > .when > .round:first-child { margin-left:0 }
+    .rec > .when > .round { width:32px }
+    .rec > .transport { gap:2px; padding-left:2px; padding-right:6px }
+    .rec > .transport .round { width:38px }
+    .rec > .transport .main { width:50px; height:50px }
+    .rec > .nav .pill, .rec > .transport .pill { padding:0 7px; gap:4px; font-size:12px }
   }
   /* Only where a pointer can hover: a touch screen keeps :hover on the last button tapped. */
   @media (hover:hover) {
@@ -646,6 +660,14 @@ class IntelbrasDvrCard extends HTMLElement {
       bar.append(this._button("mdi:history", this._t("recordings"),
         () => this._show(this._all ? "live" : "all"), { on: this._all, text: false }));
     }
+    // Shown once the picture turns out to carry sound; every camera opens muted.
+    if (mosaic) this._sound = false;
+    else {
+      const sound = this._button("mdi:volume-off", this._t("sound_on"), () => this._toggleSound(),
+        { text: false, cls: "soundbtn" });
+      sound.hidden = true;
+      bar.append(sound);
+    }
     bar.append(this._button("mdi:fullscreen", this._t("fullscreen"), () => this._toggleFull(),
       { text: false, cls: "fullbtn" }));
     if (this._onCard()) {
@@ -655,7 +677,7 @@ class IntelbrasDvrCard extends HTMLElement {
         for (const button of bar.querySelectorAll(".mosaicbtn, .camerabtn")) button.remove();
       }
     }
-    const bare = !!this._config.hide_title && bar.querySelectorAll("button").length === 1;
+    const bare = !!this._config.hide_title && bar.querySelectorAll("button:not(.soundbtn)").length === 1;
     if (this._config.hide_title) title.textContent = "";
     if (bare) title.remove();
     bar.classList.toggle("bare", bare);
@@ -673,6 +695,50 @@ class IntelbrasDvrCard extends HTMLElement {
     if (this._view === "live") this._renderLive(body);
     else this._renderTimeline(body);
     this._applySolo();
+    this._syncSound();
+  }
+
+  _toggleSound() {
+    this._sound = !this._sound;
+    this._syncSound();
+  }
+
+  // Home Assistant's players take `muted` from their parent, so each level is told.
+  _setMuted(root, muted) {
+    for (const el of (root.shadowRoot || root).querySelectorAll("*")) {
+      if (/^(HA-CAMERA-STREAM|HA-WEB-RTC-PLAYER|HA-HLS-PLAYER|VIDEO)$/.test(el.tagName) &&
+        el.muted !== muted) el.muted = muted;
+      if (el.shadowRoot) this._setMuted(el, muted);
+    }
+  }
+
+  _syncSound() {
+    const cell = this._view === "rec" && !this._all && this._parts ? this._parts.cell : null;
+    // A cell keeps playing under the other views, so the one that was heard is silenced.
+    if (this._heard && (!this._sound || this._heard !== cell)) {
+      this._setMuted(this._heard.el, true);
+      this._heard = null;
+    }
+    const video = cell && (this._video() || this._livePicture());
+    const button = this._bar && this._bar.querySelector(".soundbtn");
+    if (!button) return;
+    if (video && video.tagName === "VIDEO" && video.readyState > 1) button.hidden = !hasSound(video);
+    if (this._sound && cell) {
+      this._setMuted(cell.el, false);
+      this._heard = cell;
+      // Without a recent tap a browser stops a picture that turns its sound on: keep the picture.
+      if (video && video.tagName === "VIDEO" && video.readyState > 1 && video.paused && !this._rec.paused && !this._seeking) {
+        this._sound = false;
+        this._setMuted(cell.el, true);
+        this._heard = null;
+        video.play().catch(() => {});
+      }
+    }
+    const on = !!this._sound;
+    button.classList.toggle("on", on);
+    button.title = this._t(on ? "sound_off" : "sound_on");
+    button.setAttribute("aria-label", button.title);
+    button.querySelector("ha-icon").setAttribute("icon", on ? "mdi:volume-high" : "mdi:volume-off");
   }
 
   _show(target, channel) {
@@ -1704,6 +1770,7 @@ class IntelbrasDvrCard extends HTMLElement {
     this._checkHd();
     const video = this._video();
     this._fitShape(video || this._livePicture());
+    this._syncSound();
     if (this._isToday() && Date.now() - (this._refreshed || 0) > (rec.error ? RETRY_LIST : 120000)) this._refreshRanges();
     if (video && rec.at != null) this._holdRate(video);
     if (this._seeking || rec.paused) return;
@@ -2232,6 +2299,13 @@ function resumeStream(node, { still, css, width, height }) {
 }
 
 const RESUMING = new Map();
+
+// There is no single way to ask a video whether it carries sound.
+function hasSound(video) {
+  if (video.srcObject && video.srcObject.getAudioTracks) return video.srcObject.getAudioTracks().length > 0;
+  return !!(video.mozHasAudio || video.webkitAudioDecodedByteCount ||
+    (video.audioTracks && video.audioTracks.length));
+}
 
 function findVideo(root, tag = "VIDEO") {
   for (const el of (root.shadowRoot || root).querySelectorAll("*")) {

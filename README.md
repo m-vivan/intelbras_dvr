@@ -85,6 +85,9 @@ entities:             # optional, default is every DVR channel
   - camera.dvr_canal_1
 ```
 
+The sound button shows in the open camera when its picture carries audio; every camera
+opens muted. The DVR's recordings are converted without sound.
+
 The timeline works like the DVR's own app: drag the strip under the needle to go
 back or forward and let go to watch from that moment. The recorded stretches are
 painted on it. Change the scale (10 min, 1 h, 6 h, 24 h), pause, jump a minute,
