@@ -27,7 +27,7 @@ from datetime import date, datetime, time, timedelta
 from fractions import Fraction
 
 from homeassistant.auth.permissions.const import POLICY_READ
-from homeassistant.const import CONF_HOST, CONF_PASSWORD, CONF_PORT, CONF_USERNAME
+from homeassistant.const import CONF_HOST, CONF_PASSWORD, CONF_PORT, CONF_USERNAME, STATE_UNAVAILABLE
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import Unauthorized
 from homeassistant.helpers import entity_registry as er
@@ -74,6 +74,9 @@ YIELD_SEGMENTS = 5
 # Quanto esperar a câmera parar de enviar antes de fechar a conexão.
 STOP_SECONDS = 3
 QUIET_SECONDS = 0.5
+# Quanto esperar o Home Assistant largar o ao vivo, e a folga que a câmera ganha depois disso.
+LIVE_SECONDS = 5
+LIVE_REST = 1
 # Menor distância entre dois quadros, em milissegundos.
 MIN_STEP = 10
 
@@ -383,6 +386,32 @@ def camera_for(hass: HomeAssistant, user, entity_id: str) -> IcseeCamera:
     if camera is None or (camera.host, camera.port, camera.username, camera.password, camera.channel) != wanted:
         camera = cameras[entry.entry_id] = IcseeCamera(*wanted)
     return camera
+
+
+async def async_release_live(hass: HomeAssistant, entity_id: str) -> None:
+    """Encerra o ao vivo que o Home Assistant puxa da câmera, antes de pedir uma gravação.
+
+    Ele o mantém por meio minuto depois que o último player sai, e as duas coisas juntas são
+    mais do que a câmera aguenta. Quem ainda estiver assistindo o reabre sozinho.
+    """
+    state = hass.states.get(entity_id)
+    if state and state.state == STATE_UNAVAILABLE:
+        raise IcseeError("a câmera está fora do ar; tente de novo em alguns minutos")
+    registry = er.async_get(hass)
+    known = registry.async_get(entity_id)
+    component = hass.data.get("camera")
+    if known is None or component is None:
+        return
+    streams = []
+    for entry in er.async_entries_for_config_entry(registry, known.config_entry_id):
+        entity = component.get_entity(entry.entity_id) if entry.domain == "camera" else None
+        stream = getattr(entity, "stream", None)
+        if stream is not None and stream.outputs():
+            streams.append(hass.async_create_task(stream.stop()))
+    if streams:
+        # Uma leitura parada pode demorar a sair; ela termina sozinha, sem prender o pedido.
+        await asyncio.wait(streams, timeout=LIVE_SECONDS)
+        await asyncio.sleep(LIVE_REST)
 
 
 def clean_units(data: bytes) -> bytes:

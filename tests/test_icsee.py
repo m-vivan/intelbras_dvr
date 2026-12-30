@@ -308,3 +308,43 @@ def test_entidade_que_nao_e_icsee(monkeypatch):
     denied = SimpleNamespace(permissions=SimpleNamespace(check_entity=lambda *_: False))
     with pytest.raises(icsee.Unauthorized):
         icsee.camera_for(hass, denied, "camera.x")
+
+
+async def test_larga_o_ao_vivo_antes_da_gravacao(monkeypatch):
+    monkeypatch.setattr(icsee, "LIVE_REST", 0)
+    monkeypatch.setattr(icsee, "LIVE_SECONDS", 0.05)
+    stopped = []
+
+    class Stream:
+        def __init__(self, name, watched=True, slow=False):
+            self.name, self.watched, self.slow = name, watched, slow
+
+        def outputs(self):
+            return {"hls": 1} if self.watched else {}
+
+        async def stop(self):
+            stopped.append(self.name)
+            await asyncio.sleep(0.3 if self.slow else 0)
+
+    entities = {
+        "camera.a": SimpleNamespace(stream=Stream("a")),
+        "camera.b": SimpleNamespace(stream=Stream("b", slow=True)),
+        "camera.c": SimpleNamespace(stream=Stream("c", watched=False)),
+        "camera.d": SimpleNamespace(stream=None),
+    }
+    entries = [SimpleNamespace(entity_id=k, domain=k.split(".")[0]) for k in (*entities, "switch.x")]
+    registry = SimpleNamespace(async_get=lambda _id: SimpleNamespace(config_entry_id="e"))
+    monkeypatch.setattr(icsee.er, "async_get", lambda _hass: registry)
+    monkeypatch.setattr(icsee.er, "async_entries_for_config_entry", lambda *_: entries)
+    state = SimpleNamespace(state="idle")
+    hass = SimpleNamespace(
+        states=SimpleNamespace(get=lambda _id: state), async_create_task=asyncio.create_task,
+        data={"camera": SimpleNamespace(get_entity=entities.get)},
+    )
+    began = time.monotonic()
+    await icsee.async_release_live(hass, "camera.a")
+    assert sorted(stopped) == ["a", "b"] and time.monotonic() - began < 0.25
+    state.state = "unavailable"
+    with pytest.raises(icsee.IcseeError, match="fora do ar"):
+        await icsee.async_release_live(hass, "camera.a")
+    await asyncio.sleep(0.3)  # a parada lenta termina sozinha

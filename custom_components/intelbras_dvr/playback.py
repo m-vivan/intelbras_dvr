@@ -447,12 +447,13 @@ async def websocket_start(hass, connection, msg):
 
 async def _start_icsee(hass, connection, msg, start: datetime) -> None:
     """O mesmo pedido, para o cartão de uma câmera iCSee."""
-    from .icsee import IcseeError, async_prepare, camera_for  # noqa: PLC0415 - import circular
+    from .icsee import IcseeError, async_prepare, async_release_live, camera_for  # noqa: PLC0415 - import circular
 
     now = dt_util.now().replace(tzinfo=None)
     end = min(start + timedelta(seconds=msg["length"]), now)
     try:
         camera = camera_for(hass, connection.user, msg["camera"])
+        await async_release_live(hass, msg["camera"])
         session = await _open(hass, await async_prepare(camera, hass, start, end, now.date()))
     except (IcseeError, PlaybackError) as err:
         connection.send_error(msg["id"], "playback_failed", str(err))
