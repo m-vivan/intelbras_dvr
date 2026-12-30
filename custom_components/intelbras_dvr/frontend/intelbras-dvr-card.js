@@ -254,6 +254,11 @@ const STYLE = `
     .rec > .transport { gap:4px; padding-left:4px; padding-right:8px }
     .rec > .nav .pill, .rec > .transport .pill { padding:0 9px }
   }
+  /* On a phone the picture takes the whole width: the room kept below would only narrow it. */
+  @container (max-width: 589px) {
+    .rec.single .grid { --below:0px }
+    .bare .rec.single .grid { --chrome:408px }
+  }
   /* An upright picture leaves about 600px: the same row, with everything a size smaller. */
   @container (min-width: 590px) and (max-width: 699px) {
     .rec > .nav { gap:0; padding-left:4px }
