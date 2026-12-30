@@ -78,7 +78,7 @@ def decodes(session) -> str:
 
 def kind_to_camera(fake) -> None:
     """O que derrubou a câmera de verdade não pode voltar a acontecer."""
-    assert (fake.aborted, fake.stalled, fake.together, fake.refused, fake.at_start) == (0, 0, 1, 0, 0)
+    assert (fake.aborted, fake.stalled, fake.together, fake.refused, fake.at_start, fake.reused) == (0, 0, 1, 0, 0, 0)
 
 
 async def prepare(camera, start, seconds):

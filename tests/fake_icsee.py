@@ -47,6 +47,7 @@ class FakeCamera:
         self.playing: set[object] = set()
         self.refused = 0
         self.at_start = 0
+        self.reused = 0
         self.aborted = 0
         self.stalled = 0
         self.together = 0
@@ -79,6 +80,7 @@ class FakeCamera:
         self.open += 1
         self.together = max(self.together, self.open)
         playing = None
+        used = False
         me = object()
 
         def send(message: int, body) -> None:
@@ -145,10 +147,15 @@ class FakeCamera:
                     if datetime.strptime(what["StartTime"], TIME) < first + timedelta(seconds=5):
                         self.at_start += 1
                         send(1425, {"Ret": 103})
+                    elif used:
+                        # E o segundo arquivo pedido na mesma conexão.
+                        self.reused += 1
+                        send(1425, {"Ret": 103})
                     elif self.playing - {me} or time.monotonic() < self.stuck_until:
                         self.refused += 1
                         send(1425, {"Ret": 103})
                     else:
+                        used = True
                         self.playing.add(me)
                         self.claims.append((what["Parameter"]["FileName"], what["StartTime"]))
                         send(1425, {"Ret": 100})

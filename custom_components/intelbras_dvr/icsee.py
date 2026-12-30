@@ -65,6 +65,8 @@ REFUSED = 103
 HEAD_SECONDS = 5
 # Quanto avançar em cada tentativa de abrir um arquivo.
 OFFSETS = (0, 0, 3)
+# Pausa entre um arquivo e outro. Cada um tem a sua conexão: na mesma, a câmera recusa o segundo.
+SWITCH_SECONDS = 1
 # Depois de falhar, a câmera fica este tempo sem receber pedidos: insistir a derruba.
 REST_SECONDS = 30
 # Segmentos prontos com que uma reprodução dá a vez a outro pedido.
@@ -535,6 +537,7 @@ class IcseePlayback(Playback):
         # O último quadro-chave entregue; é dele que se retoma.
         reached = self.start - timedelta(seconds=1)
         failures = 0
+        refusals = 0
         queue = list(self._queue)
         while queue and not self._closed:
             if reached >= self.start and await self._ahead() > LEAD_SEGMENTS // 2:
@@ -547,15 +550,21 @@ class IcseePlayback(Playback):
                     if self._closed:
                         return
                     async with Connection(self.camera) as conn:
-                        while queue and not self._closed:
-                            async for stamp in self._file(conn, queue[0], reached):
-                                reached = stamp
-                                failures = 0
-                            if self._paused:
-                                break
-                            queue.pop(0)
-            except (IcseeLoginError, IcseeResting, IcseeBusy):
+                        async for stamp in self._file(conn, queue[0], reached, OFFSETS[refusals]):
+                            reached = stamp
+                            failures = 0
+                refusals = 0
+                if not self._paused:
+                    queue.pop(0)
+                    if queue and not self._closed:
+                        await asyncio.sleep(SWITCH_SECONDS)
+            except (IcseeLoginError, IcseeResting):
                 raise
+            except IcseeBusy:
+                refusals += 1
+                if refusals >= len(OFFSETS):
+                    raise
+                await asyncio.sleep(refusals)
             except (IcseeError, TimeoutError, OSError, asyncio.IncompleteReadError) as err:
                 failures = 1 if reached > before else failures + 1
                 _LOGGER.debug("Conexão com %s caiu (%s); retomando de %s", self.camera.host, err, reached)
@@ -571,35 +580,31 @@ class IcseePlayback(Playback):
 
     async def _claim(self, conn: Connection, rec: Recording, begin: datetime) -> dict | None:
         """Abre o arquivo; devolve o pedido aceito, ou nada se o arquivo não existe mais."""
-        for attempt, offset in enumerate(OFFSETS):
-            if attempt:
-                await asyncio.sleep(attempt)
-            moment = max(begin, min(begin + timedelta(seconds=offset), rec.end - timedelta(seconds=1)))
-            what = {
-                "StartTime": moment.strftime(_TIME), "EndTime": rec.end.strftime(_TIME),
-                "Parameter": {
-                    "PlayMode": "ByName", "FileName": rec.name, "StreamType": 0, "Value": 0,
-                    "TransMode": "TCP",
-                },
-            }
-            reply = await conn.request(
-                CLAIM, {"Name": "OPPlayBack", "OPPlayBack": {"Action": "Claim", **what}}
-            )
-            code = reply.get("Ret")
-            if code in OK:
-                return what
-            _LOGGER.debug("A câmera não abriu %s em %s: %s", rec.name, what["StartTime"], code)
-            if code != REFUSED:
-                # Um arquivo apagado pela câmera nesse meio-tempo não derruba os seguintes.
-                return None
-        raise IcseeBusy("a câmera recusou esta gravação; tente de novo em instantes")
+        what = {
+            "StartTime": begin.strftime(_TIME), "EndTime": rec.end.strftime(_TIME),
+            "Parameter": {
+                "PlayMode": "ByName", "FileName": rec.name, "StreamType": 0, "Value": 0,
+                "TransMode": "TCP",
+            },
+        }
+        reply = await conn.request(
+            CLAIM, {"Name": "OPPlayBack", "OPPlayBack": {"Action": "Claim", **what}}
+        )
+        code = reply.get("Ret")
+        if code in OK:
+            return what
+        _LOGGER.debug("A câmera não abriu %s em %s: %s", rec.name, what["StartTime"], code)
+        if code == REFUSED:
+            raise IcseeBusy("a câmera recusou esta gravação; tente de novo em instantes")
+        # Um arquivo apagado pela câmera nesse meio-tempo não derruba os seguintes.
+        return None
 
-    async def _file(self, conn: Connection, rec: Recording, reached: datetime):
+    async def _file(self, conn: Connection, rec: Recording, reached: datetime, offset: int):
         """Entrega um arquivo aos segmentos; devolve a hora de cada quadro-chave aceito."""
         self._paused = False
         again = reached >= self.start
         begin = max(rec.start, min(max(reached, self.start), rec.end - timedelta(seconds=1)))
-        what = await self._claim(conn, rec, begin)
+        what = await self._claim(conn, rec, min(begin + timedelta(seconds=offset), rec.end - timedelta(seconds=1)))
         if what is None:
             return
         await conn.send(PLAY, {"Name": "OPPlayBack", "OPPlayBack": {"Action": "DownloadStart", **what}})
