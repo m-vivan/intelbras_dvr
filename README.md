@@ -92,6 +92,20 @@ with its motion marked. The address and password are the ones Home Assistant
 already has. That video is not converted, so the browser has to play what the
 camera records, usually H.265.
 
+A dashboard of `picture-glance` cards can have an HD/SD button, which switches its
+cameras between two entities and remembers the choice in each browser. It is a badge
+of a heading card. Every DVR channel has a light version for it, hidden by default:
+
+```yaml
+type: heading
+heading: Cameras
+badges:
+  - type: custom:intelbras-dvr-quality-badge
+    place: toolbar        # optional: in the bar at the top
+    cameras:              # high quality: low quality
+      camera.dvr_canal_1: camera.dvr_canal_1_leve
+```
+
 No other card library is needed. The page and the card speak English,
 Portuguese and Spanish, following Home Assistant.
 

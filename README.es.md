@@ -92,6 +92,21 @@ de la propia cámara, con los movimientos marcados. La dirección y la contrase�
 las que Home Assistant ya tiene. Ese vídeo no se convierte, así que el navegador
 tiene que reproducir lo que graba la cámara, normalmente H.265.
 
+Un panel de tarjetas `picture-glance` puede tener un botón HD/SD, que cambia sus
+cámaras entre dos entidades y recuerda la elección en cada navegador. Es una insignia
+de una tarjeta de título. Cada canal del DVR tiene una versión ligera para eso, oculta
+por defecto:
+
+```yaml
+type: heading
+heading: Cámaras
+badges:
+  - type: custom:intelbras-dvr-quality-badge
+    place: toolbar        # opcional: en la barra de arriba
+    cameras:              # alta calidad: baja calidad
+      camera.dvr_canal_1: camera.dvr_canal_1_leve
+```
+
 No hace falta ninguna otra biblioteca de tarjetas. La página y la tarjeta
 hablan español, portugués e inglés, siguiendo a Home Assistant.
 
