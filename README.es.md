@@ -86,6 +86,12 @@ Home Assistant convierte las grabaciones a H.264 mientras las ves, por eso
 funcionan en cualquier navegador y en el iPhone. Eso usa el procesador de la
 máquina de Home Assistant mientras haya una grabación en reproducción.
 
+La tarjeta también muestra cámaras iCSee/XMEye añadidas con la integración
+`icsee_ptz`: pon una en `camera` y la línea de tiempo sale de la tarjeta de memoria
+de la propia cámara, con los movimientos marcados. La dirección y la contraseña son
+las que Home Assistant ya tiene. Ese vídeo no se convierte, así que el navegador
+tiene que reproducir lo que graba la cámara, normalmente H.265.
+
 No hace falta ninguna otra biblioteca de tarjetas. La página y la tarjeta
 hablan español, portugués e inglés, siguiendo a Home Assistant.
 
