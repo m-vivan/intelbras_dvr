@@ -80,6 +80,7 @@ columns: 2            # optional
 default_view: grid    # optional: grid (default) or timeline
 title: Cameras        # optional
 hide_title: true      # optional: drops the card's name; with a single camera, the whole bar
+space_below: 60       # optional: pixels kept free under the card, for buttons in the same popup
 entities:             # optional, default is every DVR channel
   - camera.dvr_canal_1
 ```

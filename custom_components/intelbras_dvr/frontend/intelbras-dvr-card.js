@@ -94,7 +94,7 @@ const STYLE = `
     justify-content:center }
   /* Fixed 3:2 cells and a plain max-width: Safari left black bands under the pictures. */
   .grid { display:grid; gap:3px; background:var(--screen); box-sizing:border-box; margin:0 auto; width:100%;
-    max-width:calc(max(200px, 100vh - var(--chrome, 150px)) * var(--aspect, 1.5) * var(--ratio, 1)) }
+    max-width:calc(max(200px, 100vh - var(--chrome, 150px) - var(--below, 0px)) * var(--aspect, 1.5) * var(--ratio, 1)) }
   .cell { position:relative; background:var(--screen); overflow:hidden; min-width:0; aspect-ratio:var(--shape, 3/2) }
   .stream { position:relative; container-type:inline-size }
   .cell > .stream, .player.live > .stream { position:absolute; inset:0; display:flex;
@@ -295,6 +295,9 @@ function playsHevc() {
     !!(window.MediaSource && MediaSource.isTypeSupported(type));
 }
 
+// The shape of each camera's picture, kept so a popup opens again at its final size.
+const SHAPES = new Map();
+
 class IntelbrasDvrCard extends HTMLElement {
   static getStubConfig() {
     return { columns: 2 };
@@ -338,6 +341,8 @@ class IntelbrasDvrCard extends HTMLElement {
     const listed = (config.entities || []).map((item) => (typeof item === "string" ? { entity: item } : item));
     this._names = Object.fromEntries(listed.filter((item) => item.name).map((item) => [item.entity, item.name]));
     this._config = { columns: 2, ...config, entities: listed.map((item) => item.entity) };
+    // Room kept for what the popup shows under the card, so it needs no scrolling.
+    this.style.setProperty("--below", `${Math.max(0, Number(this._config.space_below) || 0)}px`);
     if (!this._view) this._view = this._config.default_view === "timeline" ? "rec" : "live";
     if (this._hass) this._start();
   }
@@ -439,17 +444,27 @@ class IntelbrasDvrCard extends HTMLElement {
     return live && live.card ? findVideo(live.card) || findVideo(live.card, "IMG") : null;
   }
 
-  // These cameras come in every shape, upright included, so the picture area takes theirs.
+  // Live pictures come in every shape, upright included, so the picture area takes theirs.
+  // The DVR's recordings are converted to 16:9 and its mosaic keeps equal cells.
   _fitShape(video) {
-    if (!this._onCard() || !this._parts) return;
-    const shapes = this._shapes || (this._shapes = {});
-    const channel = this._rec.channel;
+    if (!this._parts) return;
+    const el = this._parts.cell.el;
+    if (!this._onCard() && (this._all || !this._showsLive())) {
+      el.style.removeProperty("--shape");
+      this._grid.style.removeProperty("--aspect");
+      return;
+    }
+    const key = this._channelCamera(this._rec.channel) || this._rec.channel;
     const wide = video && (video.videoWidth || video.naturalWidth);
-    if (wide) shapes[channel] = wide / (video.videoHeight || video.naturalHeight);
-    const shape = shapes[channel];
-    if (!shape) return;
-    this._parts.cell.el.style.setProperty("--shape", shape);
-    this._grid.style.setProperty("--aspect", shape);
+    if (wide) SHAPES.set(key, wide / (video.videoHeight || video.naturalHeight));
+    const shape = SHAPES.get(key);
+    if (shape) {
+      el.style.setProperty("--shape", shape);
+      this._grid.style.setProperty("--aspect", shape);
+    } else {
+      el.style.removeProperty("--shape");
+      this._grid.style.removeProperty("--aspect");
+    }
   }
 
   _cameras() {
@@ -774,6 +789,10 @@ class IntelbrasDvrCard extends HTMLElement {
     this._grid.style.gridTemplateColumns = `repeat(${columns}, minmax(0, 1fr))`;
     this._grid.style.setProperty("--ratio", columns / Math.ceil(count / columns));
     const single = this._view === "rec" && !this._all;
+    if (!single && !this._onCard()) {
+      for (const cell of this._cells.values()) cell.el.style.removeProperty("--shape");
+      this._grid.style.removeProperty("--aspect");
+    }
     used.forEach((cell, index) => {
       cell.el.hidden = false;
       cell.el.style.order = index;
