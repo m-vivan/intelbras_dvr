@@ -12,6 +12,9 @@ const RATES_ALL = [1, 2];
 const RATES_OWN = [1, 2, 4];
 // How often a list that failed is asked for again.
 const RETRY_LIST = 30000;
+// An iCSee camera refuses the first seconds of every file. The clock knows about them; the strip
+// is drawn across them, so only a real gap in the footage shows as one.
+const SEAM = 8;
 const SMALL_WIDTH = 640;
 const HD_WIDTH = 1920;
 // A paused recording is dropped by the server after a while; past this it is asked for again.
@@ -1804,6 +1807,18 @@ class IntelbrasDvrCard extends HTMLElement {
     track.style.width = `${Math.round(width * (DAY / this._rec.span))}px`;
   }
 
+  _drawnRanges() {
+    const ranges = this._rec.ranges || [];
+    if (!this._source(this._rec.channel).camera) return ranges;
+    const drawn = [];
+    for (const [from, to] of ranges) {
+      const last = drawn[drawn.length - 1];
+      if (last && from - last[1] <= SEAM) last[1] = Math.max(last[1], to);
+      else drawn.push([from, to]);
+    }
+    return drawn;
+  }
+
   _drawBlocks() {
     const { track } = this._parts;
     for (const old of track.querySelectorAll(".block, .person")) old.remove();
@@ -1814,7 +1829,7 @@ class IntelbrasDvrCard extends HTMLElement {
       node.style.width = `${((to - from) / DAY) * 100}%`;
       return node;
     });
-    track.prepend(...strip(this._rec.ranges, "block"), ...strip(this._rec.people, "person"));
+    track.prepend(...strip(this._drawnRanges(), "block"), ...strip(this._rec.people, "person"));
   }
 
   // Only the labels near the needle exist: at ten minutes across, a day is a very long strip.
