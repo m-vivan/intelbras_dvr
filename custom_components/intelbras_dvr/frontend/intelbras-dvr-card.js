@@ -125,7 +125,7 @@ const STYLE = `
       grid-template-rows:minmax(0, 1fr) auto auto auto;
       grid-template-areas:"top top top top" "chips chips chips chips" "line line line line" "nav before after ctl" }
     .rec > .wrap { grid-area:top; justify-self:stretch }
-    .rec > .chips { grid-area:chips }
+    .rec > .chips { grid-area:chips; padding-bottom:10px }
     .rec > .timeline { grid-area:line }
     .rec > .when { display:contents }
     .rec > .when > .round { grid-area:after; align-self:center; margin-bottom:4px }
@@ -137,7 +137,7 @@ const STYLE = `
     .rec > .nav .gap { flex:0 0 4px }
     .rec > .transport { grid-area:ctl }
     .rec .grid { --chrome:345px }
-    .rec.single .grid { --chrome:380px }
+    .rec.single .grid { --chrome:390px }
     .bare .rec.single .grid { --chrome:332px }
   }
   .player { position:relative; background:var(--screen); aspect-ratio:var(--shape, 16/9); overflow:hidden; min-width:0 }
