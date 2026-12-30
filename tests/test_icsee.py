@@ -99,10 +99,31 @@ async def test_lista_o_dia_inteiro_por_paginas_e_guarda(gops):
     found = await camera.day(DAY, TODAY)
     assert len(found) == 138
     assert fake.searches == 3
-    assert merged(((r.start, r.end) for r in found), MIDNIGHT, 2) == [[0, 10800], [14400, 86400]]
+    assert merged(((r.start, r.end) for r in found), MIDNIGHT, 2) == [
+        [at + icsee.HEAD_SECONDS, at + 600] for at in range(0, 86400, 600) if at // 3600 != 3
+    ]
     assert sum(r.motion for r in found) == 23
     await asyncio.gather(*(camera.day(DAY, TODAY) for _ in range(5)))
     assert (fake.searches, fake.logins) == (3, 1)
+
+
+async def test_arquivo_curto_demais_para_abrir_fica_fora(gops, monkeypatch):
+    camera, fake = await camera_and_fake(gops)
+    name = "/idea0/2026-01-10/001/{0}[M][@1][0].h264"
+    files = [
+        {"FileName": name.format(f"09.00.{a:02}-09.00.{b:02}"),
+         "BeginTime": f"2026-01-10 09:00:{a:02}", "EndTime": f"2026-01-10 09:00:{b:02}"}
+        for a, b in ((0, 5), (5, 9), (9, 40))
+    ]
+    monkeypatch.setattr(fake, "files", lambda *_: files)
+    found = await camera.day(DAY, TODAY)
+    assert [(r.start.second, r.end.second) for r in found] == [(14, 40)]
+    session = await prepare(camera, datetime(2026, 1, 10, 9, 0, 0), 60)
+    await session.async_start()
+    await finish(session)
+    assert session.at == 9 * 3600 + 14
+    await session.async_close()
+    kind_to_camera(fake)
 
 
 async def test_dia_sem_gravacao(gops):
@@ -138,10 +159,11 @@ async def test_toca_do_meio_e_passa_de_um_arquivo_ao_outro(gops):
     count, times = probe(session)
     assert decodes(session) == ""
     assert times == sorted(times) and times[0] == 0
-    # O relógio do vídeo não pode andar mais depressa que o da gravação.
-    assert abs(times[-1] - 62) < 1.5
-    assert count == pytest.approx(62 * 12.5, abs=30)
-    assert max(b - a for a, b in zip(times, times[1:])) < 0.6
+    # O relógio do vídeo não pode andar mais depressa que o da gravação, e os segundos que a
+    # câmera recusa no começo do segundo arquivo somem sem congelar a imagem.
+    assert abs(times[-1] - 57) < 1.5
+    assert count == pytest.approx(56 * 12.5, abs=30)
+    assert max(b - a for a, b in zip(times, times[1:])) < 1.5
     assert not fake.writes
     await session.async_close()
     kind_to_camera(fake)
@@ -155,15 +177,15 @@ async def test_buraco_na_gravacao_some_do_video(gops):
     await finish(session)
     _count, times = probe(session)
     ranges = session._ranges
-    assert joined(ranges, 14400) == joined(ranges, 10800) == 10800
-    assert abs(times[-1] - 40) < 1.5
+    assert joined(ranges, 14400) == joined(ranges, 10800) == 10800 - 18 * icsee.HEAD_SECONDS
+    assert abs(times[-1] - 35) < 1.5
     await session.async_close()
 
 
 async def test_conexao_que_cai_retoma_sem_repetir(gops):
     camera, fake = await camera_and_fake(gops)
     fake.drop_after = 8
-    session = await prepare(camera, datetime(2026, 1, 10, 5, 0, 0), 60)
+    session = await prepare(camera, datetime(2026, 1, 10, 5, 1, 0), 60)
     await session.async_start()
     await finish(session)
     assert fake.logins == 3
@@ -181,7 +203,7 @@ async def test_solta_a_camera_quando_ha_video_de_sobra(gops, monkeypatch):
     monkeypatch.setattr(icsee, "LEAD_SEGMENTS", 6)
     camera, fake = await camera_and_fake(gops)
     fake.pause = 0.05
-    session = await prepare(camera, datetime(2026, 1, 10, 6, 0, 0), 60)
+    session = await prepare(camera, datetime(2026, 1, 10, 6, 1, 0), 60)
     await session.async_start()
     await asyncio.sleep(2)
     # Nada aberto enquanto o player não chega perto.
@@ -247,9 +269,9 @@ async def test_camera_presa_a_outra_reproducao(gops, monkeypatch):
     session = await prepare(camera, datetime(2026, 1, 10, 7, 0, 0), 20)
     await session.async_start()
     await finish(session)
-    assert session.at == 7 * 3600 and fake.refused == 1
+    assert session.at == 7 * 3600 + 6 and fake.refused == 1
     await session.async_close()
-    monkeypatch.setattr(icsee, "OFFSETS", (1, 2))
+    monkeypatch.setattr(icsee, "OFFSETS", (0, 0))
     fake.stuck_until = time.monotonic() + 60
     session = await prepare(camera, datetime(2026, 1, 10, 7, 0, 0), 20)
     with pytest.raises(PlaybackError, match="recusou"):

@@ -139,9 +139,10 @@ class FakeCamera:
                     send(1441, {"Ret": 100, "OPFileQuery": page} if page else {"Ret": 109})
                 elif message == 1424:
                     what = asked["OPPlayBack"]
-                    # A de verdade recusa o primeiro segundo do arquivo.
-                    first = what["Parameter"]["FileName"].split("/")[-1][:8].replace(".", ":")
-                    if what["StartTime"].endswith(first):
+                    # A de verdade recusa os primeiros segundos do arquivo.
+                    day, _, name = what["Parameter"]["FileName"].split("/")[2:]
+                    first = datetime.strptime(f"{day} {name[:8]}", "%Y-%m-%d %H.%M.%S")
+                    if datetime.strptime(what["StartTime"], TIME) < first + timedelta(seconds=5):
                         self.at_start += 1
                         send(1425, {"Ret": 103})
                     elif self.playing - {me} or time.monotonic() < self.stuck_until:

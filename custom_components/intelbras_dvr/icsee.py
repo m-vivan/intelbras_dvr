@@ -22,7 +22,7 @@ import tempfile
 import threading
 import time as clock
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time, timedelta
 from fractions import Fraction
 
@@ -60,9 +60,11 @@ RETRIES = 2
 RETRY_SECONDS = 3
 # "Pedido inválido": a câmera recusa o começo exato do arquivo, e também uma segunda reprodução.
 REFUSED = 103
-# Segundos depois do começo do arquivo em que se pede, um por tentativa. A câmera entrega
-# desde o quadro-chave anterior, então nada se perde.
-OFFSETS = (1, 1, 2)
+# Ela também recusa pedidos nos primeiros segundos de cada arquivo (em 2 s recusa, em 5 s aceita).
+# Esse começo sai da lista: a linha do tempo mostra a falta e o vídeo emenda no que vem depois.
+HEAD_SECONDS = 5
+# Quanto avançar em cada tentativa de abrir um arquivo.
+OFFSETS = (0, 0, 3)
 # Depois de falhar, a câmera fica este tempo sem receber pedidos: insistir a derruba.
 REST_SECONDS = 30
 # Segmentos prontos com que uma reprodução dá a vez a outro pedido.
@@ -344,7 +346,10 @@ class IcseeCamera:
                 if len(page) < PAGE or not fresh or fresh[-1].start < begin:
                     break
                 begin = fresh[-1].start
-        return sorted(found.values(), key=lambda rec: rec.start)
+        playable = (
+            replace(rec, start=rec.start + timedelta(seconds=HEAD_SECONDS)) for rec in found.values()
+        )
+        return sorted((rec for rec in playable if rec.end > rec.start), key=lambda rec: rec.start)
 
 
 def _recording(item: dict) -> Recording | None:
@@ -569,7 +574,7 @@ class IcseePlayback(Playback):
         for attempt, offset in enumerate(OFFSETS):
             if attempt:
                 await asyncio.sleep(attempt)
-            moment = max(begin, min(rec.start + timedelta(seconds=offset), rec.end - timedelta(seconds=1)))
+            moment = max(begin, min(begin + timedelta(seconds=offset), rec.end - timedelta(seconds=1)))
             what = {
                 "StartTime": moment.strftime(_TIME), "EndTime": rec.end.strftime(_TIME),
                 "Parameter": {
@@ -625,7 +630,9 @@ class IcseePlayback(Playback):
                         done = True
                         break
                     # Ao retomar, a câmera repete o grupo de quadros que o player já tem.
-                    skipping = frame.stamp is None or (again and frame.stamp <= reached)
+                    skipping = (
+                        frame.stamp is None or frame.stamp < rec.start or (again and frame.stamp <= reached)
+                    )
                     if skipping:
                         continue
                     if self.at is not None and await self._enough():
