@@ -5,16 +5,16 @@
 <h1 align="center">DVR Selfhost</h1>
 
 <p align="center">
-  Your Intelbras and Dahua DVR in Home Assistant: live channels, recordings in<br>
-  the Media panel, and an address that fixes itself when DHCP moves it.
+  Your Intelbras or Dahua DVR in Home Assistant: live channels and a timeline of<br>
+  recordings, also for iCSee/XMEye and Tapo cameras with a memory card.
 </p>
 
 > Fork of [constantini-ha/dvr-selfhost](https://github.com/constantini-ha/dvr-selfhost),
 > where most of this code comes from. Original MIT license preserved.
 
 <p align="center">
-  <a href="https://github.com/constantini-ha/dvr-selfhost/releases"><img src="https://img.shields.io/github/v/release/constantini-ha/dvr-selfhost?style=flat-square&color=41BDF5" alt="release"></a>
-  <img src="https://img.shields.io/badge/Home_Assistant-2024.1+-41BDF5?style=flat-square" alt="Home Assistant">
+  <a href="https://github.com/m-vivan/intelbras_dvr/releases"><img src="https://img.shields.io/github/v/release/m-vivan/intelbras_dvr?style=flat-square&color=41BDF5" alt="release"></a>
+  <img src="https://img.shields.io/badge/Home_Assistant-2025.12+-41BDF5?style=flat-square" alt="Home Assistant">
   <img src="https://img.shields.io/badge/license-MIT-green?style=flat-square" alt="MIT">
 </p>
 
@@ -34,11 +34,24 @@
   DVR ──┬── live      one camera entity per channel
         │             HTTP snapshot (digest) + RTSP stream
         │
-        ├── recordings  Media → DVR Selfhost → channel → day → segment
-        │               RTSP playback, turned into HLS by Home Assistant
+        ├── recordings  timeline in the Cameras page, in the card and in Media
+        │               downloaded over HTTP, converted to H.264 by Home Assistant
+        │
+        ├── events      motion, people, vehicles and alarms as binary sensors
         │
         └── itself      tracked by MAC, so a new IP is followed on its own
+
+  iCSee/XMEye and Tapo ── recordings on the camera's memory card, same timeline
 ```
+
+| | DVR | iCSee/XMEye | Tapo |
+| --- | --- | --- | --- |
+| Live | this integration | `icsee_ptz` | any integration |
+| Recordings | converted to H.264 | as recorded, usually H.265 | as recorded |
+| Marks on the timeline | people | motion | motion |
+| Speeds | 2x, 4x, 8x | 2x, 4x | 2x, 4x |
+| SD/HD | yes | no | no |
+| Password | asked here | the one `icsee_ptz` has | TP-Link account, asked here |
 
 ## The Cameras page and the card
 
@@ -82,7 +95,7 @@ Assistant only asks it for the times, so this costs the Home Assistant machine
 nothing. It works for the cameras that have smart detection of people turned on
 in the DVR (Artificial intelligence, Smart detection), on the days recorded with it on.
 
-Recordings are converted to H.264 by Home Assistant while you watch, so they
+DVR recordings are converted to H.264 by Home Assistant while you watch, so they
 play in every browser and on the iPhone. That uses the processor of the machine
 running Home Assistant for as long as a recording is playing.
 
@@ -91,6 +104,11 @@ put one in `camera` and the timeline comes from the camera's own memory card,
 with its motion marked. The address and password are the ones Home Assistant
 already has. That video is not converted, so the browser has to play what the
 camera records, usually H.265.
+
+```yaml
+type: custom:intelbras-dvr-card
+camera: camera.icsee
+```
 
 Tapo cameras with a memory card work the same way. Keep them live in Home Assistant
 through any integration, then add this one again and choose **Recordings of a Tapo
@@ -123,6 +141,8 @@ Portuguese and Spanish, following Home Assistant.
 
 ## Installation
 
+Needs Home Assistant 2025.12 or newer; it is used and tested on 2026.12.
+
 1. **HACS** (or Marketplace from 2026.11) → ⋮ → **Custom repositories**
 2. URL `https://github.com/m-vivan/intelbras_dvr`, category *Integration*
 3. Install, restart, then **Settings → Devices & services → Add integration → DVR Selfhost**
@@ -138,11 +158,25 @@ Manually: copy `custom_components/intelbras_dvr/` into your `config/custom_compo
 | `password` | — | DVR password |
 | `channels` | `4` | how many camera entities to create |
 | `rtsp_port` | `554` | RTSP port |
+| `rtsp_subtype` | `1` | live stream: `0` main, `1` substream |
+| `http_port` | `80` | HTTP port |
+| `event_codes` | `VideoMotion` | events that become binary sensors |
+| `event_auto_off` | `60` | seconds until a sensor turns off by itself, `0` never |
 | `track_by_mac` | `true` | follow the DVR when its IP changes |
 | `scan_interval` | `300` | how often to check, in seconds |
 
 Submitting calls `snapshot.cgi?channel=1` with digest auth; on HTTP 200 the
-channels are created.
+channels are created. All of it except the address and the login can be changed
+later under **Configure**.
+
+## Events
+
+Each channel gets a binary sensor per code in `event_codes`: `VideoMotion`,
+`SmartMotionHuman`, `SmartMotionVehicle`, `CrossLineDetection`,
+`CrossRegionDetection`, `VideoLoss`, `VideoBlind` and `AlarmLocal`. The DVR pushes
+them, so there is no polling. `VideoMotion` fires on any change in the picture; for
+automations, `SmartMotionHuman` is usually the useful one, and it needs smart
+detection turned on in the DVR.
 
 ## When the IP changes
 
@@ -168,7 +202,7 @@ data:
 ```
 
 Validates against the DVR, updates the entry and reloads in place — no restart.
-The `last_apply_result` sensor reports what happened: `OK:`, `FAIL:` or `AUTO:`.
+The **Último resultado** sensor reports what happened: `OK:`, `FAIL:` or `AUTO:`.
 
 ## What to expect
 
@@ -178,9 +212,39 @@ The `last_apply_result` sensor reports what happened: `OK:`, `FAIL:` or `AUTO:`.
 - **Playback sessions.** Entry-level units allow one or two at a time. If a video
   will not start, close the others.
 - **HEVC.** The live main stream may be H.265, which Firefox plays poorly; the
-  substream, used by default, is H.264. Recordings are converted, so the codec
-  on disk does not matter.
-- **Browse window.** The last 7 days, usually in 30-minute blocks.
+  substream, used by default, is H.264. DVR recordings are converted, so the codec
+  on disk does not matter; iCSee and Tapo ones are not.
+- **Media panel.** The last 7 days, by hour, in 5-minute stretches. The timeline
+  goes to any day still on the disk.
+- **iCSee cameras.** They handle one thing at a time: opening a recording stops the
+  live picture for a moment.
+
+## Security and privacy
+
+- **Local only.** The integration talks to the DVR and the cameras on your network
+  and to nothing on the internet. Do not open their ports on the router.
+- **Passwords** stay in Home Assistant's own configuration, which is not encrypted:
+  treat its backups as secret. The DVR speaks plain HTTP and RTSP, so whoever can
+  listen to your network can see the video.
+- **A user just for this.** Create a DVR user for Home Assistant, with live view and
+  playback only, instead of using `admin`.
+- **Who sees it.** The Cameras page opens for every user of your Home Assistant, but
+  live HD and recordings follow the permission each user has for the camera entity, in
+  the Media panel too. By default Home Assistant gives every user all entities.
+- **Who changes it.** Only administrators, and automations, can change the DVR's
+  address and login.
+- **Video links** carry a random key and need no login, as players demand. Each one
+  stops working when the video is closed, or 5 minutes after it was last used.
+
+Found a security problem? Please do not put the details in a public issue: open one
+asking for a private contact.
+
+## Tests
+
+```
+pip install pytest-homeassistant-custom-component
+python -m pytest tests --asyncio-mode=auto
+```
 
 ## License
 

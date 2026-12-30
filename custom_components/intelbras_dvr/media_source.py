@@ -16,6 +16,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
 
+from .access import check_channel, current_user, may_see
 from .const import (
     CONF_CHANNELS,
     DEFAULT_CHANNELS,
@@ -80,6 +81,7 @@ class IntelbrasMediaSource(MediaSource):
             end = datetime.strptime(end_s, _COMPACT_FMT)
         except ValueError as ex:
             raise Unresolvable(f"Intervalo inválido: {item.identifier}") from ex
+        check_channel(self.hass, current_user(), entry, int(channel))
         try:
             session = await async_open_session(self.hass, client, int(channel), start, end)
         except PlaybackError as ex:
@@ -136,6 +138,7 @@ class IntelbrasMediaSource(MediaSource):
         _, entry_id = identifier.split("|")
         entry, _ = self._client(entry_id)
         channels = self._opt(entry, CONF_CHANNELS, DEFAULT_CHANNELS)
+        user = current_user()
         return BrowseMediaSource(
             domain=DOMAIN,
             identifier=identifier,
@@ -156,12 +159,14 @@ class IntelbrasMediaSource(MediaSource):
                     can_expand=True,
                 )
                 for channel in range(1, channels + 1)
+                if may_see(self.hass, user, entry, channel)
             ],
         )
 
     def _browse_days(self, identifier: str) -> BrowseMediaSource:
         _, entry_id, channel = identifier.split("|")
-        self._client(entry_id)
+        entry, _ = self._client(entry_id)
+        check_channel(self.hass, current_user(), entry, int(channel))
         today = dt_util.now().date()
         children = [
             BrowseMediaSource(
@@ -189,7 +194,8 @@ class IntelbrasMediaSource(MediaSource):
         )
 
     async def _day_recordings(self, entry_id: str, channel: str, day_s: str):
-        _, client = self._client(entry_id)
+        entry, client = self._client(entry_id)
+        check_channel(self.hass, current_user(), entry, int(channel))
         day = datetime.strptime(day_s, _DAY_FMT).date()
         ended = day < dt_util.now().date()
         max_age = RECORDINGS_TTL_PAST if ended else RECORDINGS_TTL_TODAY

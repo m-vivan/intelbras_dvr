@@ -43,6 +43,8 @@ _FIND_TIME_FMT = "%Y-%m-%d %H:%M:%S"
 _PLAYBACK_TIME_FMT = "%Y_%m_%d_%H_%M_%S"
 _FIND_PAGE_SIZE = 100
 _FIND_MAX_PAGES = 50
+# Days kept in memory: two weeks of four channels.
+_MAX_CACHED_DAYS = 56
 _SMD_HUMAN = "smdTypeHuman"
 
 
@@ -243,6 +245,9 @@ class IntelbrasClient:
                 datetime.combine(day, day_time.min),
                 datetime.combine(day, day_time.max.replace(microsecond=0)),
             )
+            self._day_cache.pop(key, None)
+            while len(self._day_cache) >= _MAX_CACHED_DAYS:
+                self._day_cache.pop(next(iter(self._day_cache)))
             self._day_cache[key] = (loop.time(), recordings)
             return recordings
 
@@ -294,7 +299,7 @@ class IntelbrasClient:
                 # firmwares respondem "Error" quando não há resultados: não é falha
                 if "OK" not in resp.text:
                     return []
-                while True:
+                for _ in range(_FIND_MAX_PAGES):
                     resp = await self._get(cli, 
                         url,
                         params={
@@ -308,6 +313,11 @@ class IntelbrasClient:
                     recordings.extend(page)
                     if found < _FIND_PAGE_SIZE:
                         break
+                else:
+                    _LOGGER.warning(
+                        "DVR %s não terminou a lista de gravações do canal %s; usando as primeiras %s",
+                        self.host, channel, len(recordings),
+                    )
             finally:
                 for action in ("close", "destroy"):
                     try:

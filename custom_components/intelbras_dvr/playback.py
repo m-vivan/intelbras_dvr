@@ -28,6 +28,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.util import dt as dt_util
 
+from .access import check_channel
 from .camera import rtsp_url
 from .const import DOMAIN, MAIN_SUBTYPE
 from .dvr import IntelbrasClient
@@ -35,6 +36,7 @@ from .dvr import IntelbrasClient
 _LOGGER = logging.getLogger(__name__)
 
 SESSIONS = f"{DOMAIN}_playback"
+STARTING = f"{DOMAIN}_playback_starting"
 URL_BASE = f"/api/{DOMAIN}/playback"
 PLAYLIST = "index.m3u8"
 SEGMENT_SECONDS = 2
@@ -326,11 +328,18 @@ async def async_open_session(
 
 async def _open(hass: HomeAssistant, session: Playback) -> Playback:
     sessions = _sessions(hass)
-    while len(sessions) >= MAX_SESSIONS:
+    # The ones still starting count too: a burst of requests would go past the limit otherwise.
+    while len(sessions) + hass.data.get(STARTING, 0) >= MAX_SESSIONS:
+        if not sessions:
+            raise PlaybackError("too many videos opening at once; try again")
         oldest = min(sessions.values(), key=lambda item: item.seen)
         await async_close_session(hass, oldest.token)
-    await session.async_start()
-    sessions[session.token] = session
+    hass.data[STARTING] = hass.data.get(STARTING, 0) + 1
+    try:
+        await session.async_start()
+        sessions[session.token] = session
+    finally:
+        hass.data[STARTING] -= 1
     return session
 
 
@@ -398,10 +407,6 @@ def loaded_entry(hass: HomeAssistant, entry_id: str | None):
     return None, None
 
 
-def _entry_client(hass: HomeAssistant, entry_id: str | None):
-    return loaded_entry(hass, entry_id)[1]
-
-
 @websocket_api.websocket_command(
     {
         vol.Required("type"): f"{DOMAIN}/playback/start",
@@ -421,8 +426,8 @@ def _entry_client(hass: HomeAssistant, entry_id: str | None):
 async def websocket_start(hass, connection, msg):
     """Start a recording at one second of one day and say where to play it."""
     await async_close_session(hass, msg.get("replaces"))
-    client = _entry_client(hass, msg.get("entry_id"))
-    if client is None and "camera" not in msg:
+    entry, client = loaded_entry(hass, msg.get("entry_id"))
+    if entry is None and "camera" not in msg:
         connection.send_error(msg["id"], "not_loaded", "DVR not loaded")
         return
     try:
@@ -434,6 +439,7 @@ async def websocket_start(hass, connection, msg):
     if "camera" in msg:
         await _start_icsee(hass, connection, msg, start)
         return
+    check_channel(hass, connection.user, entry, msg["channel"])
     try:
         session = await async_open_session(
             hass, client, msg["channel"], start, start + timedelta(seconds=msg["length"]),
@@ -494,6 +500,7 @@ async def websocket_live(hass, connection, msg):
     if entry is None:
         connection.send_error(msg["id"], "not_loaded", "DVR not loaded")
         return
+    check_channel(hass, connection.user, entry, msg["channel"])
     try:
         session = await async_open_live(hass, entry, msg["channel"])
     except PlaybackError as err:

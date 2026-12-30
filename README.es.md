@@ -5,13 +5,16 @@
 <h1 align="center">DVR Selfhost</h1>
 
 <p align="center">
-  Tu DVR Intelbras o Dahua en Home Assistant: canales en vivo, grabaciones en<br>
-  el panel de Medios, y una dirección que se arregla sola cuando el DHCP la cambia.
+  Tu DVR Intelbras o Dahua en Home Assistant: canales en vivo y una línea de tiempo<br>
+  de las grabaciones, también para cámaras iCSee/XMEye y Tapo con tarjeta de memoria.
 </p>
 
+> Fork de [constantini-ha/dvr-selfhost](https://github.com/constantini-ha/dvr-selfhost),
+> de donde viene la mayor parte de este código. Licencia MIT original conservada.
+
 <p align="center">
-  <a href="https://github.com/constantini-ha/dvr-selfhost/releases"><img src="https://img.shields.io/github/v/release/constantini-ha/dvr-selfhost?style=flat-square&color=41BDF5" alt="versión"></a>
-  <img src="https://img.shields.io/badge/Home_Assistant-2024.1+-41BDF5?style=flat-square" alt="Home Assistant">
+  <a href="https://github.com/m-vivan/intelbras_dvr/releases"><img src="https://img.shields.io/github/v/release/m-vivan/intelbras_dvr?style=flat-square&color=41BDF5" alt="versión"></a>
+  <img src="https://img.shields.io/badge/Home_Assistant-2025.12+-41BDF5?style=flat-square" alt="Home Assistant">
   <img src="https://img.shields.io/badge/licencia-MIT-green?style=flat-square" alt="MIT">
 </p>
 
@@ -31,11 +34,24 @@
   DVR ──┬── en vivo     una entidad de cámara por canal
         │               snapshot HTTP (digest) + stream RTSP
         │
-        ├── grabaciones Medios → DVR Selfhost → canal → día → tramo
-        │               playback RTSP, convertido a HLS por Home Assistant
+        ├── grabaciones línea de tiempo en la página, la tarjeta y Medios
+        │               descargadas por HTTP, convertidas a H.264 por Home Assistant
+        │
+        ├── eventos     movimiento, personas, vehículos y alarmas como sensores
         │
         └── él mismo    rastreado por MAC, así sigue solo a su nueva IP
+
+  iCSee/XMEye y Tapo ── grabaciones de la tarjeta de la cámara, misma línea de tiempo
 ```
+
+| | DVR | iCSee/XMEye | Tapo |
+| --- | --- | --- | --- |
+| En vivo | esta integración | `icsee_ptz` | cualquier integración |
+| Grabaciones | convertidas a H.264 | como se grabaron, normalmente H.265 | como se grabaron |
+| Marcas en la línea de tiempo | personas | movimiento | movimiento |
+| Velocidades | 2x, 4x, 8x | 2x, 4x | 2x, 4x |
+| SD/HD | sí | no | no |
+| Contraseña | se pide aquí | la que ya tiene `icsee_ptz` | cuenta TP-Link, se pide aquí |
 
 ## La página Cámaras y la tarjeta
 
@@ -82,7 +98,7 @@ carga su máquina. Funciona en las cámaras con la detección inteligente de per
 activada en el DVR (Inteligencia Artificial, Detección Inteligente), en los días
 grabados con ella activada.
 
-Home Assistant convierte las grabaciones a H.264 mientras las ves, por eso
+Home Assistant convierte las grabaciones del DVR a H.264 mientras las ves, por eso
 funcionan en cualquier navegador y en el iPhone. Eso usa el procesador de la
 máquina de Home Assistant mientras haya una grabación en reproducción.
 
@@ -91,6 +107,11 @@ La tarjeta también muestra cámaras iCSee/XMEye añadidas con la integración
 de la propia cámara, con los movimientos marcados. La dirección y la contraseña son
 las que Home Assistant ya tiene. Ese vídeo no se convierte, así que el navegador
 tiene que reproducir lo que graba la cámara, normalmente H.265.
+
+```yaml
+type: custom:intelbras-dvr-card
+camera: camera.icsee
+```
 
 Las cámaras Tapo con tarjeta de memoria funcionan igual. Deja la cámara en directo en
 Home Assistant con cualquier integración, añade esta otra vez y elige **Grabaciones de
@@ -124,8 +145,10 @@ hablan español, portugués e inglés, siguiendo a Home Assistant.
 
 ## Instalación
 
+Necesita Home Assistant 2025.12 o más nuevo; se usa y se prueba en la 2026.12.
+
 1. **HACS** (o Marketplace desde 2026.11) → ⋮ → **Repositorios personalizados**
-2. URL `https://github.com/constantini-ha/dvr-selfhost`, categoría *Integración*
+2. URL `https://github.com/m-vivan/intelbras_dvr`, categoría *Integración*
 3. Instala, reinicia y ve a **Ajustes → Dispositivos y servicios → Añadir integración → DVR Selfhost**
 
 A mano: copia `custom_components/intelbras_dvr/` en tu `config/custom_components/`.
@@ -139,11 +162,25 @@ A mano: copia `custom_components/intelbras_dvr/` en tu `config/custom_components
 | `password` | — | contraseña del DVR |
 | `channels` | `4` | cuántas entidades de cámara crear |
 | `rtsp_port` | `554` | puerto RTSP |
+| `rtsp_subtype` | `1` | stream en vivo: `0` principal, `1` substream |
+| `http_port` | `80` | puerto HTTP |
+| `event_codes` | `VideoMotion` | eventos que se vuelven sensores binarios |
+| `event_auto_off` | `60` | segundos hasta que el sensor se apaga solo, `0` nunca |
 | `track_by_mac` | `true` | seguir al DVR cuando cambie su IP |
 | `scan_interval` | `300` | cada cuánto comprobar, en segundos |
 
 Al enviar, la integración llama a `snapshot.cgi?channel=1` con autenticación
-digest; si responde HTTP 200, se crean los canales.
+digest; si responde HTTP 200, se crean los canales. Todo, menos la dirección y el
+acceso, se puede cambiar después en **Configurar**.
+
+## Eventos
+
+Cada canal recibe un sensor binario por código en `event_codes`: `VideoMotion`,
+`SmartMotionHuman`, `SmartMotionVehicle`, `CrossLineDetection`,
+`CrossRegionDetection`, `VideoLoss`, `VideoBlind` y `AlarmLocal`. Es el DVR quien
+avisa, sin consultas repetidas. `VideoMotion` salta con cualquier cambio en la imagen;
+para automatizaciones suele servir `SmartMotionHuman`, que exige la detección
+inteligente activada en el DVR.
 
 ## Cuando cambia la IP
 
@@ -169,7 +206,7 @@ data:
 ```
 
 Valida contra el DVR, actualiza la entrada y recarga en el sitio — sin reiniciar
-Home Assistant. El sensor `last_apply_result` cuenta qué pasó: `OK:`, `FAIL:` o
+Home Assistant. El sensor **Último resultado** cuenta qué pasó: `OK:`, `FAIL:` o
 `AUTO:`.
 
 ## Qué esperar
@@ -180,9 +217,41 @@ Home Assistant. El sensor `last_apply_result` cuenta qué pasó: `OK:`, `FAIL:` 
 - **Sesiones de reproducción.** Los equipos de entrada permiten una o dos a la
   vez. Si un vídeo no arranca, cierra los demás.
 - **HEVC.** El stream principal en directo puede ser H.265, que Firefox
-  reproduce mal; el substream, usado por defecto, es H.264. Las grabaciones se
-  convierten, así que el códec del disco no importa.
-- **Ventana de navegación.** Los últimos 7 días, normalmente en bloques de 30 minutos.
+  reproduce mal; el substream, usado por defecto, es H.264. Las grabaciones del
+  DVR se convierten, así que el códec del disco no importa; las de iCSee y Tapo no.
+- **Panel de Medios.** Los últimos 7 días, por hora, en tramos de 5 minutos. La línea
+  de tiempo llega a cualquier día que siga en el disco.
+- **Cámaras iCSee.** Hacen una cosa a la vez: abrir una grabación interrumpe el en
+  vivo por un momento.
+
+## Seguridad y privacidad
+
+- **Solo en la red local.** La integración habla con el DVR y las cámaras de tu red y
+  con nada en internet. No abras sus puertos en el router.
+- **Las contraseñas** quedan en la configuración del propio Home Assistant, que no está
+  cifrada: trata las copias de seguridad como secretas. El DVR usa HTTP y RTSP sin
+  cifrar, así que quien pueda escuchar tu red puede ver el vídeo.
+- **Un usuario solo para esto.** Crea en el DVR un usuario para Home Assistant, solo con
+  en vivo y reproducción, en lugar de usar `admin`.
+- **Quién lo ve.** La página se abre para todos los usuarios de tu Home Assistant, pero
+  el en vivo en HD y las grabaciones siguen el permiso que cada uno tiene en la entidad
+  de la cámara, también en el panel de Medios. Por defecto, Home Assistant da todas las
+  entidades a todos los usuarios.
+- **Quién lo cambia.** Solo los administradores, y las automatizaciones, cambian la
+  dirección y el acceso del DVR.
+- **Los enlaces de vídeo** llevan una clave aleatoria y no piden acceso, como exigen los
+  reproductores. Cada uno deja de valer al cerrar el vídeo, o 5 minutos después del
+  último uso.
+
+¿Encontraste un problema de seguridad? No pongas los detalles en una issue pública:
+abre una pidiendo un contacto privado.
+
+## Pruebas
+
+```
+pip install pytest-homeassistant-custom-component
+python -m pytest tests --asyncio-mode=auto
+```
 
 ## Licencia
 

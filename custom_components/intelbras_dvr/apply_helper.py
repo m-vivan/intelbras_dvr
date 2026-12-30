@@ -154,7 +154,10 @@ async def apply_credentials(
     entry: ConfigEntry | None = None,
 ) -> ApplyOutcome:
     """Valida credenciais, aprende MAC e aplica nas câmeras/integração."""
-    client = IntelbrasClient(host, username, password)
+    config = {**entry.data, **entry.options} if entry else {}
+    client = IntelbrasClient(
+        host, username, password, http_port=config.get(CONF_HTTP_PORT, DEFAULT_HTTP_PORT)
+    )
     probe = await client.probe()
     if not probe.ok:
         message = f"FAIL: {probe.error} (HTTP={probe.http_code})"

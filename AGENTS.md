@@ -265,3 +265,6 @@
   DHCP may hand it to another device later. A disabled camera stays disabled.
 - Tests: `python -m pytest tests --asyncio-mode=auto`, with `pytest-homeassistant-custom-component`
   (the virtual environment of tuya-local has it).
+- Every door to a DVR channel (websocket commands and `media_source.py`) goes through `access.py`: whoever
+  may read the channel's camera entity may watch it. Home Assistant does not tell a media source who is
+  asking, so the user comes from `websocket_api.current_connection`; an automation has none and passes.

@@ -10,10 +10,12 @@ from homeassistant.components import panel_custom, websocket_api
 from homeassistant.components.frontend import add_extra_js_url
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import Unauthorized
 from homeassistant.loader import async_get_integration
 
 from homeassistant.util import dt as dt_util
 
+from .access import check_channel, may_see
 from .const import (
     CONF_CHANNELS,
     DEFAULT_CHANNELS,
@@ -123,6 +125,7 @@ async def websocket_recordings(hass, connection, msg):
     if entry is None:
         connection.send_error(msg["id"], "not_loaded", "DVR not loaded")
         return
+    check_channel(hass, connection.user, entry, msg["channel"])
     try:
         start = _asked_day(msg)
     except ValueError:
@@ -172,6 +175,10 @@ async def websocket_people(hass, connection, msg):
     if entry is None:
         connection.send_error(msg["id"], "not_loaded", "DVR not loaded")
         return
+    # The grid asks for every channel at once; it gets the marks of those this user may see.
+    channels = [ch for ch in msg["channels"] if may_see(hass, connection.user, entry, ch)]
+    if not channels:
+        raise Unauthorized
     try:
         start = _asked_day(msg)
     except ValueError:
@@ -179,7 +186,7 @@ async def websocket_people(hass, connection, msg):
         return
     try:
         found, enabled = await client.find_people(
-            msg["channels"], start, start + timedelta(days=1, seconds=-1)
+            channels, start, start + timedelta(days=1, seconds=-1)
         )
     except RecordingsError as err:
         connection.send_error(msg["id"], "dvr_unavailable", str(err))

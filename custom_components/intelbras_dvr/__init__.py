@@ -12,6 +12,7 @@ from homeassistant.const import CONF_HOST, CONF_PASSWORD, CONF_USERNAME
 from homeassistant.core import HomeAssistant, ServiceCall
 from homeassistant.exceptions import HomeAssistantError
 import homeassistant.helpers.config_validation as cv
+from homeassistant.helpers.service import async_register_admin_service
 
 from .apply_helper import apply_credentials
 from .const import (
@@ -97,7 +98,7 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
             await hass.config_entries.async_reload(entry.entry_id)
 
 
-    hass.services.async_register(DOMAIN, SERVICE_APPLY, _apply, schema=APPLY_SCHEMA)
+    async_register_admin_service(hass, DOMAIN, SERVICE_APPLY, _apply, schema=APPLY_SCHEMA)
     return True
 
 
