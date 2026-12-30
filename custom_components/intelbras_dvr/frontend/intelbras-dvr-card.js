@@ -2,6 +2,7 @@ import { t, tn } from "./i18n.js";
 
 const PLATFORM = "intelbras_dvr";
 // iCSee cameras keep their recordings on their own card: one quality, handed over as they are.
+// A Tapo camera does too, but any integration may show it live, so its card says `on_card: true`.
 const CARD_PLATFORM = "icsee_ptz";
 // How much video one request to the DVR covers, in seconds.
 const WINDOW = 1800;
@@ -390,8 +391,9 @@ class IntelbrasDvrCard extends HTMLElement {
     return t(this._hass, this._onCard() && CARD_TEXTS.has(key) ? `${key}_card` : key, vars);
   }
 
-  // Whether this card shows iCSee cameras, which record on their own memory card.
+  // Whether this card shows cameras which record on their own memory card.
   _onCard() {
+    if (this._config && this._config.on_card) return true;
     const first = this._config && (this._config.camera || (this._config.entities || [])[0]);
     const known = first && this._hass && (this._hass.entities || {})[first];
     return !!known && known.platform === CARD_PLATFORM;

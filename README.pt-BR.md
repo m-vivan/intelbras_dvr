@@ -95,6 +95,18 @@ câmera, com os movimentos marcados. O endereço e a senha são os que o Home
 Assistant já tem. Esse vídeo não é convertido, então o navegador precisa tocar o
 que a câmera grava, em geral H.265.
 
+Câmeras Tapo com cartão de memória funcionam do mesmo jeito. Deixe a câmera ao vivo no
+Home Assistant por qualquer integração, adicione esta de novo e escolha **Gravações de
+uma câmera Tapo**. Ela pede a senha da conta TP-Link, que a câmera exige para entregar as
+gravações, e a "Compatibilidade com terceiros" precisa estar ligada no aplicativo Tapo.
+Tudo fica na rede local. O card então precisa de `on_card`:
+
+```yaml
+type: custom:intelbras-dvr-card
+camera: camera.tapo
+on_card: true
+```
+
 Um painel de cards `picture-glance` pode ter um botão HD/SD, que troca as câmeras dele
 entre duas entidades e lembra a escolha em cada navegador. É um selo de um card de
 título. Cada canal do DVR tem uma versão leve para isso, oculta por padrão:

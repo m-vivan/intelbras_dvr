@@ -406,7 +406,7 @@ def _entry_client(hass: HomeAssistant, entry_id: str | None):
     {
         vol.Required("type"): f"{DOMAIN}/playback/start",
         vol.Optional("channel", default=1): vol.All(int, vol.Range(min=1)),
-        # Uma câmera iCSee, no lugar de um canal do DVR.
+        # Uma câmera com cartão próprio (iCSee ou Tapo), no lugar de um canal do DVR.
         vol.Optional("camera"): str,
         vol.Required("day"): str,
         vol.Required("second"): vol.All(int, vol.Range(min=0, max=86399)),
@@ -453,7 +453,8 @@ async def _start_icsee(hass, connection, msg, start: datetime) -> None:
     end = min(start + timedelta(seconds=msg["length"]), now)
     try:
         camera = camera_for(hass, connection.user, msg["camera"])
-        await async_release_live(hass, msg["camera"])
+        if camera.drops_live:
+            await async_release_live(hass, msg["camera"])
         session = await _open(hass, await async_prepare(camera, hass, start, end, now.date()))
     except (IcseeError, PlaybackError) as err:
         connection.send_error(msg["id"], "playback_failed", str(err))

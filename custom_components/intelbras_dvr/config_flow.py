@@ -10,6 +10,8 @@ from homeassistant.const import CONF_HOST, CONF_PASSWORD, CONF_USERNAME
 from homeassistant.data_entry_flow import FlowResult
 import homeassistant.helpers.config_validation as cv
 from homeassistant.helpers.selector import (
+    EntitySelector,
+    EntitySelectorConfig,
     SelectSelector,
     SelectSelectorConfig,
     SelectSelectorMode,
@@ -19,10 +21,12 @@ from homeassistant.helpers.selector import (
 )
 
 from .const import (
+    CONF_CAMERA,
     CONF_CHANNELS,
     CONF_EVENT_AUTO_OFF,
     CONF_EVENT_CODES,
     CONF_HTTP_PORT,
+    CONF_KIND,
     CONF_RTSP_PORT,
     CONF_RTSP_SUBTYPE,
     CONF_SCAN_INTERVAL,
@@ -37,8 +41,32 @@ from .const import (
     DEFAULT_USERNAME,
     DOMAIN,
     EVENT_CODES,
+    KIND_TAPO,
 )
 from .dvr import IntelbrasClient, discover_mac
+from .icsee import IcseeError, IcseeLoginError
+from .tapo import TapoCamera
+
+
+def _tapo_schema(defaults: dict, *, camera: bool) -> vol.Schema:
+    fields: dict = {vol.Required(CONF_HOST, default=defaults.get(CONF_HOST, "")): cv.string}
+    if camera:
+        fields[vol.Required(CONF_CAMERA, default=defaults.get(CONF_CAMERA, vol.UNDEFINED))] = EntitySelector(
+            EntitySelectorConfig(domain="camera")
+        )
+    fields[vol.Required(CONF_PASSWORD)] = TextSelector(TextSelectorConfig(type=TextSelectorType.PASSWORD))
+    return vol.Schema(fields)
+
+
+async def _tapo_error(user_input: dict) -> dict[str, str]:
+    """Entra na câmera uma vez para conferir a senha e o acesso às gravações."""
+    try:
+        await TapoCamera(user_input[CONF_HOST], user_input[CONF_PASSWORD]).user()
+    except IcseeLoginError:
+        return {"base": "tapo_auth"}
+    except IcseeError:
+        return {"base": "tapo_unreachable"}
+    return {}
 
 
 def _user_schema(defaults: dict | None = None) -> vol.Schema:
@@ -88,6 +116,24 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     VERSION = 1
 
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> FlowResult:
+        return self.async_show_menu(step_id="user", menu_options=["dvr", "tapo"])
+
+    async def async_step_tapo(self, user_input: dict[str, Any] | None = None) -> FlowResult:
+        """O cartão de uma câmera Tapo que o Home Assistant já mostra ao vivo."""
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            await self.async_set_unique_id(f"{KIND_TAPO}-{user_input[CONF_CAMERA]}")
+            self._abort_if_unique_id_configured()
+            errors = await _tapo_error(user_input)
+            if not errors:
+                return self.async_create_entry(
+                    title=f"Tapo {user_input[CONF_HOST]}", data={CONF_KIND: KIND_TAPO, **user_input}
+                )
+        return self.async_show_form(
+            step_id="tapo", data_schema=_tapo_schema(user_input or {}, camera=True), errors=errors
+        )
+
+    async def async_step_dvr(self, user_input: dict[str, Any] | None = None) -> FlowResult:
         errors: dict[str, str] = {}
         if user_input is not None:
             client = IntelbrasClient(
@@ -115,7 +161,7 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     data=data,
                 )
         return self.async_show_form(
-            step_id="user", data_schema=_user_schema(user_input), errors=errors
+            step_id="dvr", data_schema=_user_schema(user_input), errors=errors
         )
 
     @staticmethod
@@ -129,7 +175,21 @@ class OptionsFlow(config_entries.OptionsFlow):
     def __init__(self, entry: config_entries.ConfigEntry) -> None:
         self.entry = entry
 
+    async def async_step_tapo(self, user_input: dict[str, Any] | None = None) -> FlowResult:
+        """Trocar o endereço ou a senha de uma câmera Tapo."""
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            errors = await _tapo_error(user_input)
+            if not errors:
+                self.hass.config_entries.async_update_entry(self.entry, data={**self.entry.data, **user_input})
+                return self.async_create_entry(title="", data={})
+        return self.async_show_form(
+            step_id="tapo", data_schema=_tapo_schema(user_input or self.entry.data, camera=False), errors=errors
+        )
+
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> FlowResult:
+        if self.entry.data.get(CONF_KIND) == KIND_TAPO:
+            return await self.async_step_tapo()
         if user_input is not None:
             return self.async_create_entry(title="", data=user_input)
         merged = {**self.entry.data, **self.entry.options}

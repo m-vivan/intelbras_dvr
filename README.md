@@ -92,6 +92,18 @@ with its motion marked. The address and password are the ones Home Assistant
 already has. That video is not converted, so the browser has to play what the
 camera records, usually H.265.
 
+Tapo cameras with a memory card work the same way. Keep them live in Home Assistant
+through any integration, then add this one again and choose **Recordings of a Tapo
+camera**. It asks for the TP-Link account password, which the camera demands for its
+recordings, and "Third-Party Compatibility" has to be on in the Tapo app. Everything
+stays on the local network. The card then needs `on_card`:
+
+```yaml
+type: custom:intelbras-dvr-card
+camera: camera.tapo
+on_card: true
+```
+
 A dashboard of `picture-glance` cards can have an HD/SD button, which switches its
 cameras between two entities and remembers the choice in each browser. It is a badge
 of a heading card. Every DVR channel has a light version for it, hidden by default:

@@ -2,6 +2,13 @@
   "config": {
     "step": {
       "user": {
+        "title": "O que adicionar?",
+        "menu_options": {
+          "dvr": "DVR Intelbras ou Dahua",
+          "tapo": "Gravações de uma câmera Tapo"
+        }
+      },
+      "dvr": {
         "title": "DVR Selfhost",
         "description": "Informe os dados do DVR. As credenciais são validadas via snapshot.",
         "data": {
@@ -17,10 +24,21 @@
           "event_codes": "Eventos monitorados",
           "event_auto_off": "Auto-desligar evento (s, 0 = desativado)"
         }
+      },
+      "tapo": {
+        "title": "Câmera Tapo",
+        "description": "A câmera precisa ter cartão e já aparecer ao vivo no Home Assistant. A senha é a da conta TP-Link, e a opção \"Compatibilidade com terceiros\" precisa estar ligada no aplicativo Tapo. Tudo fica na rede local.",
+        "data": {
+          "host": "IP",
+          "camera": "Câmera que a mostra ao vivo",
+          "password": "Senha da conta TP-Link"
+        }
       }
     },
     "error": {
-      "auth_failed": "Falha de login (verifique IP/usuário/senha e se o DVR não está bloqueado)."
+      "auth_failed": "Falha de login (verifique IP/usuário/senha e se o DVR não está bloqueado).",
+      "tapo_auth": "A câmera não aceitou a senha da conta TP-Link. Depois de vários erros ela bloqueia o acesso por um tempo.",
+      "tapo_unreachable": "A câmera não respondeu como esperado. Confira o IP e a \"Compatibilidade com terceiros\" no aplicativo Tapo."
     },
     "abort": {
       "already_configured": "Este DVR já está configurado."
@@ -40,7 +58,19 @@
           "event_codes": "Eventos monitorados",
           "event_auto_off": "Auto-desligar evento (s, 0 = desativado)"
         }
+      },
+      "tapo": {
+        "title": "Câmera Tapo",
+        "description": "A câmera precisa ter cartão e já aparecer ao vivo no Home Assistant. A senha é a da conta TP-Link, e a opção \"Compatibilidade com terceiros\" precisa estar ligada no aplicativo Tapo. Tudo fica na rede local.",
+        "data": {
+          "host": "IP",
+          "password": "Senha da conta TP-Link"
+        }
       }
+    },
+    "error": {
+      "tapo_auth": "A câmera não aceitou a senha da conta TP-Link. Depois de vários erros ela bloqueia o acesso por um tempo.",
+      "tapo_unreachable": "A câmera não respondeu como esperado. Confira o IP e a \"Compatibilidade com terceiros\" no aplicativo Tapo."
     }
   },
   "services": {

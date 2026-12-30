@@ -14,19 +14,24 @@ import homeassistant.helpers.config_validation as cv
 
 from .apply_helper import apply_credentials
 from .const import (
+    CONF_CAMERA,
     CONF_EVENT_CODES,
     CONF_HTTP_PORT,
+    CONF_KIND,
     DATA_COORDINATOR,
     DATA_LISTENER,
     DEFAULT_EVENT_CODES,
     DEFAULT_HTTP_PORT,
     DOMAIN,
+    KIND_TAPO,
     PLATFORMS,
+    TAPO_CAMERAS,
 )
 from .coordinator import IntelbrasCoordinator
 from .dvr import IntelbrasClient
 from .event_listener import IntelbrasEventListener
 from .frontend import async_setup_frontend
+from .tapo import TapoCamera
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -49,7 +54,9 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     hass.data.setdefault(DOMAIN, {})
 
     async def _apply(call: ServiceCall) -> None:
-        entries = list(hass.config_entries.async_entries(DOMAIN))
+        entries = [
+            item for item in hass.config_entries.async_entries(DOMAIN) if item.data.get(CONF_KIND) != KIND_TAPO
+        ]
         target_id = call.data.get("entry_id")
         entry: ConfigEntry | None = None
         if target_id:
@@ -94,7 +101,15 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    """Inicializa uma instalação do DVR."""
+    """Inicializa uma instalação do DVR, ou o cartão de uma câmera Tapo."""
+    if entry.data.get(CONF_KIND) == KIND_TAPO:
+        # Nada é pedido à câmera aqui: ela só é procurada quando alguém abre a linha do tempo.
+        await async_setup_frontend(hass)
+        hass.data.setdefault(TAPO_CAMERAS, {})[entry.data[CONF_CAMERA]] = TapoCamera(
+            entry.data[CONF_HOST], entry.data[CONF_PASSWORD]
+        )
+        entry.async_on_unload(entry.add_update_listener(_update_listener))
+        return True
     client = IntelbrasClient(
         entry.data[CONF_HOST],
         entry.data[CONF_USERNAME],
@@ -125,6 +140,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    if entry.data.get(CONF_KIND) == KIND_TAPO:
+        hass.data.get(TAPO_CAMERAS, {}).pop(entry.data[CONF_CAMERA], None)
+        return True
     listener: IntelbrasEventListener | None = hass.data[DOMAIN].get(
         entry.entry_id, {}
     ).get(DATA_LISTENER)

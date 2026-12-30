@@ -2,6 +2,13 @@
   "config": {
     "step": {
       "user": {
+        "title": "What do you want to add?",
+        "menu_options": {
+          "dvr": "Intelbras or Dahua DVR",
+          "tapo": "Recordings of a Tapo camera"
+        }
+      },
+      "dvr": {
         "title": "DVR Selfhost",
         "description": "Informe os dados do DVR. As credenciais são validadas via snapshot.",
         "data": {
@@ -17,10 +24,21 @@
           "event_codes": "Events to monitor",
           "event_auto_off": "Event auto-off (s, 0 = disabled)"
         }
+      },
+      "tapo": {
+        "title": "Tapo camera",
+        "description": "The camera needs a memory card and must already be live in Home Assistant. The password is the one of the TP-Link account, and \"Third-Party Compatibility\" must be on in the Tapo app. Everything stays on the local network.",
+        "data": {
+          "host": "IP",
+          "camera": "Camera that shows it live",
+          "password": "TP-Link account password"
+        }
       }
     },
     "error": {
-      "auth_failed": "Falha de login (verifique IP/usuário/senha e se o DVR não está bloqueado)."
+      "auth_failed": "Falha de login (verifique IP/usuário/senha e se o DVR não está bloqueado).",
+      "tapo_auth": "The camera did not take the TP-Link account password. After several mistakes it blocks access for a while.",
+      "tapo_unreachable": "The camera did not answer as expected. Check the IP and \"Third-Party Compatibility\" in the Tapo app."
     },
     "abort": {
       "already_configured": "Este DVR já está configurado."
@@ -40,7 +58,19 @@
           "event_codes": "Events to monitor",
           "event_auto_off": "Event auto-off (s, 0 = disabled)"
         }
+      },
+      "tapo": {
+        "title": "Tapo camera",
+        "description": "The camera needs a memory card and must already be live in Home Assistant. The password is the one of the TP-Link account, and \"Third-Party Compatibility\" must be on in the Tapo app. Everything stays on the local network.",
+        "data": {
+          "host": "IP",
+          "password": "TP-Link account password"
+        }
       }
+    },
+    "error": {
+      "tapo_auth": "The camera did not take the TP-Link account password. After several mistakes it blocks access for a while.",
+      "tapo_unreachable": "The camera did not answer as expected. Check the IP and \"Third-Party Compatibility\" in the Tapo app."
     }
   },
   "services": {

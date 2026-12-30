@@ -37,6 +37,7 @@ from .const import (
     LOGIN_LOCKOUT_BACKOFF,
     RECORDINGS_TTL_PAST,
     RECORDINGS_TTL_TODAY,
+    TAPO_CAMERAS,
 )
 from .playback import LEAD_SEGMENTS, PLAYLIST, SEGMENT_SECONDS, Playback, PlaybackError
 from .spans import joined, merged
@@ -278,6 +279,8 @@ class IcseeCamera:
     blocked_until: float = 0
     resting_until: float = 0
     waiting: int = 0
+    # O ao vivo e uma gravação juntos são mais do que ela aguenta.
+    drops_live = True
     _days: dict[date, tuple[float, list[Recording]]] = field(default_factory=dict, repr=False)
     _lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
     _turn: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
@@ -307,6 +310,12 @@ class IcseeCamera:
 
     def block(self) -> None:
         self.blocked_until = clock.monotonic() + LOGIN_LOCKOUT_BACKOFF
+
+    def connect(self) -> Connection:
+        return Connection(self)
+
+    def playback(self, hass: HomeAssistant, start: datetime, end: datetime, recordings) -> IcseePlayback:
+        return IcseePlayback(hass, self, start, end, recordings)
 
     async def day(self, day: date, today: date) -> list[Recording]:
         """O que há gravado num dia, na ordem."""
@@ -371,10 +380,12 @@ def camera_for(hass: HomeAssistant, user, entity_id: str) -> IcseeCamera:
     """A câmera iCSee por trás de uma entidade que este usuário pode ver."""
     if user is not None and not user.permissions.check_entity(entity_id, POLICY_READ):
         raise Unauthorized(entity_id=entity_id)
+    if tapo := hass.data.get(TAPO_CAMERAS, {}).get(entity_id):
+        return tapo
     known = er.async_get(hass).async_get(entity_id)
     entry = known and known.config_entry_id and hass.config_entries.async_get_entry(known.config_entry_id)
     if not entry or entry.domain != ICSEE_DOMAIN:
-        raise IcseeError(f"{entity_id} não é uma câmera iCSee")
+        raise IcseeError(f"{entity_id} não é uma câmera iCSee nem uma Tapo configurada aqui")
     data = entry.data
     wanted = (
         data[CONF_HOST], int(data.get(CONF_PORT) or DEFAULT_PORT),
@@ -548,6 +559,10 @@ class IcseePlayback(Playback):
     def _second(self, moment: datetime) -> float:
         return (moment - self._midnight).total_seconds()
 
+    def _place(self, second: float) -> float:
+        """A posição de um segundo do dia no vídeo, que não tem os buracos da gravação."""
+        return joined(self._ranges, second) - joined(self._ranges, self.at)
+
     async def _feed(self) -> None:
         try:
             await self._download()
@@ -578,7 +593,7 @@ class IcseePlayback(Playback):
                 async with self.camera.turn():
                     if self._closed:
                         return
-                    async with Connection(self.camera) as conn:
+                    async with self.camera.connect() as conn:
                         async for stamp in self._file(conn, queue[0], reached, OFFSETS[refusals]):
                             reached = stamp
                             failures = 0
@@ -686,9 +701,7 @@ class IcseePlayback(Playback):
                 elif skipping:
                     continue
                 second = self._pace.next(stamp)
-                batch.append((
-                    frame.data, frame.key, joined(self._ranges, second) - joined(self._ranges, self.at),
-                ))
+                batch.append((frame.data, frame.key, self._place(second)))
             if batch:
                 await self.hass.async_add_executor_job(self._writer.add, self.codec, batch)
             for stamp in keys:
@@ -727,7 +740,7 @@ async def async_prepare(
         recordings = await camera.day(start.date(), today)
     except IcseeError as err:
         raise PlaybackError(str(err)) from err
-    session = IcseePlayback(hass, camera, start, end, recordings)
+    session = camera.playback(hass, start, end, recordings)
     if not session._queue:
         raise PlaybackError("nada gravado nesse momento")
     return session

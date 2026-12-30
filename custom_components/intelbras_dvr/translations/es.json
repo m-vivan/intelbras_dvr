@@ -2,6 +2,13 @@
   "config": {
     "step": {
       "user": {
+        "title": "¿Qué quieres añadir?",
+        "menu_options": {
+          "dvr": "DVR Intelbras o Dahua",
+          "tapo": "Grabaciones de una cámara Tapo"
+        }
+      },
+      "dvr": {
         "title": "DVR Selfhost",
         "description": "Introduce los datos del DVR. Las credenciales se validan con una captura.",
         "data": {
@@ -15,10 +22,21 @@
           "rtsp_subtype": "Subtipo RTSP (0=principal, 1=secundario)",
           "http_port": "Puerto HTTP"
         }
+      },
+      "tapo": {
+        "title": "Cámara Tapo",
+        "description": "La cámara necesita tarjeta y ya debe verse en directo en Home Assistant. La contraseña es la de la cuenta TP-Link, y la \"Compatibilidad con terceros\" debe estar activada en la aplicación Tapo. Todo queda en la red local.",
+        "data": {
+          "host": "IP",
+          "camera": "Cámara que la muestra en directo",
+          "password": "Contraseña de la cuenta TP-Link"
+        }
       }
     },
     "error": {
-      "auth_failed": "Error de inicio de sesión (revisa IP/usuario/contraseña y que el DVR no esté bloqueado)."
+      "auth_failed": "Error de inicio de sesión (revisa IP/usuario/contraseña y que el DVR no esté bloqueado).",
+      "tapo_auth": "La cámara no aceptó la contraseña de la cuenta TP-Link. Tras varios errores bloquea el acceso un tiempo.",
+      "tapo_unreachable": "La cámara no respondió como se esperaba. Revisa la IP y la \"Compatibilidad con terceros\" en la aplicación Tapo."
     },
     "abort": {
       "already_configured": "Este DVR ya está configurado."
@@ -36,7 +54,19 @@
           "rtsp_subtype": "Subtipo RTSP (0=principal, 1=secundario)",
           "http_port": "Puerto HTTP"
         }
+      },
+      "tapo": {
+        "title": "Cámara Tapo",
+        "description": "La cámara necesita tarjeta y ya debe verse en directo en Home Assistant. La contraseña es la de la cuenta TP-Link, y la \"Compatibilidad con terceros\" debe estar activada en la aplicación Tapo. Todo queda en la red local.",
+        "data": {
+          "host": "IP",
+          "password": "Contraseña de la cuenta TP-Link"
+        }
       }
+    },
+    "error": {
+      "tapo_auth": "La cámara no aceptó la contraseña de la cuenta TP-Link. Tras varios errores bloquea el acceso un tiempo.",
+      "tapo_unreachable": "La cámara no respondió como se esperaba. Revisa la IP y la \"Compatibilidad con terceros\" en la aplicación Tapo."
     }
   },
   "services": {

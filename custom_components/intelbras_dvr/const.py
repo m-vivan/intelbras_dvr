@@ -4,6 +4,13 @@ from __future__ import annotations
 DOMAIN = "intelbras_dvr"
 PLATFORMS = ["binary_sensor", "camera", "sensor"]
 
+# Uma entrada desta integração é um DVR ou, com esta marca, o cartão de uma câmera Tapo.
+CONF_KIND = "kind"
+KIND_TAPO = "tapo"
+CONF_CAMERA = "camera"
+# hass.data: as câmeras Tapo configuradas, pela entidade que as mostra ao vivo.
+TAPO_CAMERAS = f"{DOMAIN}_tapo"
+
 CONF_CHANNELS = "channels"
 CONF_TRACK_BY_MAC = "track_by_mac"
 CONF_RTSP_PORT = "rtsp_port"
