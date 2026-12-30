@@ -117,6 +117,7 @@ class FakeTapo:
         self.open = 0
         self.together = 0
         self.busy = 0
+        self.expired_code = -40401
         self.drop_after: int | None = None
         self.methods: set[str] = set()
         self.user = "11"
@@ -165,7 +166,7 @@ class FakeTapo:
         text = await request.text()
         session = self._session
         if session is None or request.match_info["stok"] != f"s{self.logins}":
-            return web.json_response({"error_code": -40401}, status=500)
+            return web.json_response({"error_code": self.expired_code})
         sequence = request.headers["Seq"]
         assert int(sequence) == session["seq"]
         assert request.headers["Tapo_tag"] == sha(session["tag"] + text + sequence)
@@ -212,7 +213,12 @@ class FakeTapo:
                          b"Content-Type: multipart/mixed;boundary=--device-stream-boundary--\r\n\r\n")
             cipher = _aes(hashlib.md5(f"k3y:{secret}".encode()).digest(), hashlib.md5(b"admin:k3y").digest())
             asked = json.loads((await self._part(reader))[1])["params"]["download"]
-            assert asked["client_id"] == self.user
+            if asked["client_id"] != self.user:
+                body = b'{"type":"response","seq":1,"params":{"error_code":-71103}}'
+                writer.write(b"----device-stream-boundary--\r\nContent-Type: application/json\r\nContent-Length: "
+                             + str(len(body)).encode() + b"\r\n\r\n" + body)
+                await writer.drain()
+                return
             await self._play(reader, writer, cipher, int(asked["start_time"]), int(asked["end_time"]))
         except (asyncio.IncompleteReadError, ConnectionError):
             pass

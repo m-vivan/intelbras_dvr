@@ -76,8 +76,10 @@ async def test_senha_errada_nao_gasta_tentativa(gops):
     await fake.stop()
 
 
-async def test_sessao_e_usuario_vencidos_se_renovam(gops):
+@pytest.mark.parametrize("code", [-40401, -40210, -1])
+async def test_sessao_e_usuario_vencidos_se_renovam(gops, code):
     camera, fake = await pair(gops)
+    fake.expired_code = code
     await camera.day(DAY, TODAY)
     fake.expire()
     fake.user = "12"
@@ -149,6 +151,22 @@ async def test_queda_no_meio_retoma(gops, monkeypatch):
     await finish(session)
     assert probe(session)[0] == 66 * 15
     assert decodes(session) == ""
+    await session.async_close()
+    await fake.stop()
+
+
+async def test_usuario_vencido_ao_tocar(gops, monkeypatch):
+    monkeypatch.setattr(icsee, "RETRY_SECONDS", 0.1)
+    camera, fake = await pair(gops)
+    session = await prepare(camera, at(9), 30)
+    await camera.user()
+    fake.expire()
+    fake.expired_code = -40210
+    fake.user = "12"
+    await session.async_start()
+    await finish(session)
+    assert probe(session)[0] == 30 * 15
+    assert fake.logins == 2
     await session.async_close()
     await fake.stop()
 

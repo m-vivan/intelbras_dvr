@@ -52,7 +52,9 @@ MAX_PART = 4 * 1024 * 1024
 MOTION = 2
 # Um arquivo só é entregue depois de fechado no cartão.
 FRESH_SECONDS = 60
-EXPIRED = (-40401, -1)
+# A sessão acabou, e a câmera diz isso de várias formas: a C320WS responde -40210, "formato
+# desconhecido", minutos depois de aceitar o mesmo comando. Entrar de novo resolve todas.
+EXPIRED = (-40401, -40210, -40413, -40421, -1, -1001, 1002, 1112, 9999)
 # O número de usuário das gravações venceu.
 STALE_USER = (-71103, -71105)
 # Outro aparelho, como o aplicativo, está vendo gravações: a câmera atende um por vez.
@@ -483,6 +485,9 @@ class TapoCamera:
             self._user = reply["user_id"]
         return self._user
 
+    def forget_user(self) -> None:
+        self._user = None
+
     async def day(self, day: date, today: date) -> list[Recording]:
         """O que há gravado num dia, na ordem."""
         ttl = RECORDINGS_TTL_PAST if day < today else RECORDINGS_TTL_TODAY
@@ -506,7 +511,7 @@ class TapoCamera:
             code = reply.get("error_code")
             if code not in STALE_USER or last:
                 break
-            self._user = None
+            self.forget_user()
         if code:
             raise TapoError(f"a câmera não listou as gravações (código {code})")
         found = []
@@ -606,8 +611,7 @@ class TapoPlayback(IcseePlayback):
             if ended:
                 return
 
-    @staticmethod
-    def _ended(data: bytes) -> bool:
+    def _ended(self, data: bytes) -> bool:
         try:
             note = json.loads(data)
         except ValueError:
@@ -615,6 +619,10 @@ class TapoPlayback(IcseePlayback):
         params = note.get("params") or {}
         code = params.get("error_code")
         if note.get("type") == "response" and code:
+            if code in STALE_USER:
+                # A próxima tentativa pede outro número.
+                self.camera.forget_user()
+                raise TapoBusy("a câmera não reconheceu o acesso às gravações; tente de novo")
             if code in BUSY:
                 raise TapoBusy("outro aparelho está vendo as gravações desta câmera; feche o aplicativo e tente de novo")
             raise TapoError(f"a câmera não abriu a gravação (código {code})")
