@@ -2242,6 +2242,146 @@ if (!customElements.get("intelbras-dvr-pause")) {
   customElements.define("intelbras-dvr-pause", IntelbrasDvrPause);
 }
 
+// The quality of the dashboard's cameras is a choice of this browser: a phone on mobile data
+// and the tablet on the wall do not want the same. The pairs are kept with it, so that a
+// dashboard already opens on the last choice instead of starting the heavy pictures first.
+const QUALITY_KEY = "intelbras-dvr-quality";
+const QUALITY_CARD = "hui-picture-glance-card";
+const QUALITY = { low: false, pairs: {} };
+try {
+  const kept = JSON.parse(localStorage.getItem(QUALITY_KEY)) || {};
+  QUALITY.low = kept.low === true;
+  QUALITY.pairs = kept.pairs || {};
+} catch (_) { /* no storage: high, as the dashboard was written */ }
+
+function keepQuality() {
+  try { localStorage.setItem(QUALITY_KEY, JSON.stringify(QUALITY)); } catch (_) { /* this visit only */ }
+}
+
+function atQuality(config) {
+  const light = QUALITY.low && config && QUALITY.pairs[config.camera_image];
+  return light ? { ...config, camera_image: light } : config;
+}
+
+// Only what the card draws changes; the configuration Home Assistant saves stays as written.
+customElements.whenDefined(QUALITY_CARD).then(() => {
+  const card = customElements.get(QUALITY_CARD).prototype;
+  const original = card.setConfig;
+  card.setConfig = function setConfig(config) {
+    this._dvrWritten = config;
+    return original.call(this, atQuality(config));
+  };
+});
+
+function applyQuality(root = document) {
+  for (const el of root.querySelectorAll("*")) {
+    if (el.localName === QUALITY_CARD) {
+      const written = el._dvrWritten || el._config;
+      if (written && atQuality(written).camera_image !== el._config.camera_image) el.setConfig(written);
+    } else if (el.shadowRoot) applyQuality(el.shadowRoot);
+  }
+}
+
+class IntelbrasDvrQualityButton extends HTMLElement {
+  connectedCallback() {
+    if (!this.shadowRoot) this._draw();
+    this.show();
+  }
+
+  _draw() {
+    this.attachShadow({ mode: "open" }).innerHTML = `<style>
+      button { all:unset; box-sizing:border-box; display:flex; align-items:center; justify-content:center;
+        min-width:32px; height:28px; border-radius:14px; cursor:pointer;
+        color:var(--secondary-text-color); --mdc-icon-size:20px; -webkit-tap-highlight-color:transparent }
+      :host([bar]) button { width:48px; height:48px; border-radius:50%; color:inherit; --mdc-icon-size:24px }
+      button:focus-visible { outline:2px solid var(--primary-color); outline-offset:-2px }
+      @media (hover:hover) {
+        button:hover { color:var(--primary-text-color) }
+        :host([bar]) button:hover { color:inherit;
+          background:color-mix(in srgb, currentColor 8%, transparent) }
+      }
+    </style><button type="button"><ha-icon></ha-icon></button>`;
+    this.shadowRoot.querySelector("button").addEventListener("click", (event) => {
+      event.stopPropagation();
+      QUALITY.low = !QUALITY.low;
+      keepQuality();
+      applyQuality();
+      this.show();
+    });
+  }
+
+  show() {
+    const button = this.shadowRoot && this.shadowRoot.querySelector("button");
+    if (!button) return;
+    const label = t(this.hass, QUALITY.low ? "grid_sd" : "grid_hd");
+    button.title = label;
+    button.setAttribute("aria-label", label);
+    button.firstElementChild.icon = QUALITY.low ? "mdi:standard-definition" : "mdi:high-definition";
+  }
+}
+
+// A badge for a heading card, with HD or SD. `place: toolbar` puts the button in the bar at the
+// top instead. Home Assistant has no slot for that, so the button is slipped in beside its own;
+// where that bar is not found, or is being used to edit, it stays in the heading.
+class IntelbrasDvrQualityBadge extends HTMLElement {
+  setConfig(config) {
+    if (!config.cameras || typeof config.cameras !== "object") throw new Error("cameras: {high: low}");
+    QUALITY.pairs = { ...QUALITY.pairs, ...config.cameras };
+    keepQuality();
+    this._toolbar = config.place === "toolbar";
+    if (this.isConnected) this._place();
+  }
+
+  set hass(hass) {
+    this._hass = hass;
+    if (!this._button) return;
+    const first = !this._button.hass;
+    this._button.hass = hass;
+    if (first) this._button.show();
+  }
+
+  connectedCallback() {
+    if (!this._button) {
+      this._button = document.createElement("intelbras-dvr-quality-button");
+      this._button.hass = this._hass;
+    }
+    let root = this;
+    while (root && root.localName !== "hui-root") root = root.getRootNode().host;
+    this._root = root && root.shadowRoot;
+    this._place();
+    if (this._root) {
+      // Entering or leaving the edit mode redraws the bar.
+      this._watch = new MutationObserver(() => this._place());
+      this._watch.observe(this._root, { childList: true, subtree: true });
+    }
+    setTimeout(applyQuality);
+  }
+
+  disconnectedCallback() {
+    if (this._watch) this._watch.disconnect();
+    this._button.remove();
+  }
+
+  _place() {
+    if (!this._button) return;
+    const bar = this._toolbar && this._root && !this._root.querySelector(".edit-mode") &&
+      this._root.querySelector(".toolbar .action-items");
+    const home = bar || this;
+    if (this._button.parentNode !== home) {
+      this._button.toggleAttribute("bar", !!bar);
+      home.prepend(this._button);
+    }
+    // The empty badge would still take the gap between badges.
+    const box = this.parentElement && this.parentElement.localName === "hui-heading-badge" ? this.parentElement : this;
+    box.style.display = bar ? "none" : "";
+  }
+}
+
+if (!customElements.get("intelbras-dvr-quality-badge")) {
+  customElements.define("intelbras-dvr-quality-button", IntelbrasDvrQualityButton);
+  customElements.define("intelbras-dvr-quality-badge", IntelbrasDvrQualityBadge);
+}
+
 customElements.define("intelbras-dvr-card", IntelbrasDvrCard);
 
 window.customCards = window.customCards || [];

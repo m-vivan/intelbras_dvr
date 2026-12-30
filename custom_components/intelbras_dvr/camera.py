@@ -49,6 +49,9 @@ async def async_setup_entry(
     entities = [
         IntelbrasCamera(entry, coord, client, ch) for ch in range(1, channels + 1)
     ]
+    entities += [
+        IntelbrasLightCamera(entry, coord, client, ch) for ch in range(1, channels + 1)
+    ]
     async_add_entities(entities)
 
 
@@ -97,3 +100,27 @@ class IntelbrasCamera(Camera):
 
     async def stream_source(self) -> str | None:
         return rtsp_url(self._entry, self._channel)
+
+
+class IntelbrasLightCamera(IntelbrasCamera):
+    """O mesmo canal pelo stream extra, para o painel em baixa qualidade.
+
+    Nasce oculta: serve ao botão de qualidade, e oculta não vira uma câmera a mais
+    na página nem no mosaico.
+    """
+
+    _attr_entity_registry_visible_default = False
+
+    def __init__(
+        self,
+        entry: ConfigEntry,
+        coord: IntelbrasCoordinator,
+        client: IntelbrasClient,
+        channel: int,
+    ) -> None:
+        super().__init__(entry, coord, client, channel)
+        self._attr_unique_id = f"{entry.entry_id}_ch{channel}_sub"
+        self._attr_name = f"DVR Canal {channel} leve"
+
+    async def stream_source(self) -> str | None:
+        return rtsp_url(self._entry, self._channel, subtype=1)
