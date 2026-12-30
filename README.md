@@ -79,6 +79,7 @@ type: custom:intelbras-dvr-card
 columns: 2            # optional
 default_view: grid    # optional: grid (default) or timeline
 title: Cameras        # optional
+hide_title: true      # optional: drops the card's name; with a single camera, the whole bar
 entities:             # optional, default is every DVR channel
   - camera.dvr_canal_1
 ```

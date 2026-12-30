@@ -85,9 +85,12 @@ const STYLE = `
     background:color-mix(in srgb, var(--primary-color) 14%, transparent) }
   .bar button.icon { padding:0 8px }
   :host(.full) .bar button:not(.on), :host(:fullscreen) .bar button:not(.on) { color:#fff }
+  /* hide_title with one camera: no bar, and full screen floats over the picture. */
+  .bar.bare { position:absolute; right:8px; bottom:8px; z-index:2; min-height:0; padding:0 }
+  .bar.bare button { background:rgba(0,0,0,.55); color:#fff }
   @container (max-width: 369px) { .bar button span { display:none } .bar button { padding:0 8px } }
   /* The pictures never get taller than the window: on a wide screen they stop growing. */
-  .wrap { background:var(--screen); flex:1; min-height:0; display:flex; flex-direction:column;
+  .wrap { position:relative; background:var(--screen); flex:1; min-height:0; display:flex; flex-direction:column;
     justify-content:center }
   /* Fixed 3:2 cells and a plain max-width: Safari left black bands under the pictures. */
   .grid { display:grid; gap:3px; background:var(--screen); box-sizing:border-box; margin:0 auto; width:100%;
@@ -114,6 +117,7 @@ const STYLE = `
   /* Recordings are 16:9; the live substream is 3:2 and gets side bars here. */
   .rec .grid { --chrome:445px; --aspect:1.7778 }
   .rec.single .grid { --chrome:485px }
+  .bare .rec.single .grid { --chrome:437px }
   .rec .grid.live { --aspect:1.5 }
   /* Wide: the date and the transport share one row and the time sits on the timeline. */
   @container (min-width: 700px) {
@@ -134,6 +138,7 @@ const STYLE = `
     .rec > .transport { grid-area:ctl }
     .rec .grid { --chrome:345px }
     .rec.single .grid { --chrome:380px }
+    .bare .rec.single .grid { --chrome:332px }
   }
   .player { position:relative; background:var(--screen); aspect-ratio:var(--shape, 16/9); overflow:hidden; min-width:0 }
   .player > .video { position:absolute; inset:0; display:block; width:100%; height:100% }
@@ -252,6 +257,7 @@ const STYLE = `
   /* Only where a pointer can hover: a touch screen keeps :hover on the last button tapped. */
   @media (hover:hover) {
     .bar button:not(.on):hover { background:var(--secondary-background-color) }
+    .bar.bare button:hover { background:rgba(0,0,0,.75) }
     :host(.full) .bar button:hover, :host(:fullscreen) .bar button:hover { background:rgba(255,255,255,.16) }
     .pill:not([disabled]):not(.on):hover { background:var(--secondary-background-color) }
     .round:not([disabled]):hover { background:var(--secondary-background-color) }
@@ -627,9 +633,6 @@ class IntelbrasDvrCard extends HTMLElement {
     }
     bar.append(this._button("mdi:fullscreen", this._t("fullscreen"), () => this._toggleFull(),
       { text: false, cls: "fullbtn" }));
-    if (this._bar) this._bar.replaceWith(bar);
-    else card.prepend(bar);
-    this._bar = bar;
     if (this._onCard()) {
       // Four full-size recordings at once are more than these cameras' Wi-Fi carries.
       for (const icon of bar.querySelectorAll('ha-icon[icon="mdi:history"]')) icon.parentNode.remove();
@@ -637,6 +640,15 @@ class IntelbrasDvrCard extends HTMLElement {
         for (const button of bar.querySelectorAll(".mosaicbtn, .camerabtn")) button.remove();
       }
     }
+    const bare = !!this._config.hide_title && bar.querySelectorAll("button").length === 1;
+    if (this._config.hide_title) title.textContent = "";
+    if (bare) title.remove();
+    bar.classList.toggle("bare", bare);
+    card.classList.toggle("bare", bare);
+    if (this._bar) this._bar.remove();
+    if (bare) this._wrap.append(bar);
+    else card.prepend(bar);
+    this._bar = bar;
     this._syncFullButton();
 
     const body = this._body;
